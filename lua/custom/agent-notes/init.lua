@@ -329,7 +329,7 @@ start = function(buf, sec, item, resume)
     ui.clear_questions(id)
     active[id] = nil
     local result = table.concat(response)
-    local final_status = err and 'Stopped' or (result:find('Result: Pending:', 1, true) and 'Pending' or 'Done')
+    local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
     if api.nvim_buf_is_loaded(buf) then
       local _, _, run_row = position()
       if run_row then
@@ -693,7 +693,10 @@ function M.setup()
     callback = function(event)
       for _, cmd in ipairs(commands) do
         local key = '<localleader>' .. cmd[2]
-        if vim.fn.maparg((vim.g.maplocalleader or '\\') .. cmd[2], 'n') == '' then
+        local existing = api.nvim_buf_call(event.buf, function()
+          return vim.fn.maparg((vim.g.maplocalleader or '\\') .. cmd[2], 'n')
+        end)
+        if existing == '' then
           vim.keymap.set('n', key, guarded(cmd[3]), { buffer = event.buf, desc = cmd[4] })
         end
       end
