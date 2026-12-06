@@ -1,8 +1,8 @@
 local M = {}
 local api = vim.api
 local doc = require 'custom.agent-notes.document'
-local questions = {}
-local next_question, showing = 0, false
+local questions, results = {}, {}
+local next_question, showing, quiet_until = 0, false, 0
 
 function M.folder(buf, callback)
   local note = api.nvim_buf_get_name(buf)
@@ -85,6 +85,7 @@ local function present(item)
     end
     if value == nil then
       item.deferred = true
+      M.quiet()
       vim.notify 'Agent question deferred; use _aq to answer'
       return
     end
@@ -119,7 +120,7 @@ local function present(item)
 end
 
 function M.maybe_question()
-  if showing or not safe_to_open() then
+  if showing or not safe_to_open() or vim.uv.now() < quiet_until then
     return
   end
   local oldest
@@ -130,7 +131,25 @@ function M.maybe_question()
   end
   if oldest then
     present(oldest)
+  elseif #results > 0 then
+    local item = table.remove(results, 1)
+    M.float(item.title, item.text, 'markdown')
   end
+end
+
+function M.quiet()
+  quiet_until = vim.uv.now() + 10000
+  vim.defer_fn(M.maybe_question, 10000)
+end
+
+function M.result(title, text, diff)
+  if vim.g.agent_notes_result_popup == false then return end
+  if diff and diff ~= '' then
+    local fence = string.rep(string.char(96), 4)
+    text = '## Changes\n' .. fence .. 'diff\n' .. diff .. '\n' .. fence .. '\n\n## Response\n\n' .. text
+  end
+  table.insert(results, { title = title, text = text })
+  vim.defer_fn(M.maybe_question, 300)
 end
 
 function M.ask(owner, prompt, options, callback, free_text)
@@ -194,30 +213,28 @@ function M.float(title, text, filetype)
     vim.keymap.set('n', key, function()
       if api.nvim_win_is_valid(win) then
         api.nvim_win_close(win, true)
+        M.quiet()
       end
     end, { buffer = buf, silent = true })
   end
 end
 
-local function state_path(id)
-  return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'diffs', id .. '.diff')
+local function state_path(id, key, extension)
+  return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'runs', id, key .. extension)
 end
 
-function M.save_diff(id, changes)
-  local path = state_path(id)
-  if #changes == 0 then
-    if vim.fn.filereadable(path) == 1 then
-      vim.fn.delete(path)
-    end
-    return
-  end
+function M.save_run(id, key, changes, activity)
+  local path = state_path(id, key, '.json')
   vim.fn.mkdir(vim.fs.dirname(path), 'p')
-  vim.fn.writefile(vim.split(table.concat(changes, '\n\n'), '\n', { plain = true }), path)
+  assert(vim.fn.writefile({ vim.json.encode({ changes = changes, activity = activity }) }, path) == 0,
+    'Could not save run history')
 end
 
-function M.read_diff(id)
-  local path = state_path(id)
-  return vim.fn.filereadable(path) == 1 and table.concat(vim.fn.readfile(path), '\n') or ''
+function M.read_run(id, key)
+  local path = state_path(id, key, '.json')
+  if vim.fn.filereadable(path) ~= 1 then return {} end
+  local ok, data = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), '\n'))
+  return ok and type(data) == 'table' and data or {}
 end
 
 function M.diff(label, before, after)
@@ -255,7 +272,9 @@ function M.move_section(buf, sec)
   local target = vim.fn.bufadd(M.archive_path(path))
   vim.fn.bufload(target)
   assert(vim.bo[target].modifiable, 'Archive is not editable')
-  assert(not doc.find(target, sec.meta.id), 'The destination already contains this session')
+  for _, existing in ipairs(doc.sections(api.nvim_buf_get_lines(target, 0, -1, false))) do
+    assert(not existing.meta or existing.meta.id ~= sec.meta.id, 'The destination already contains this session')
+  end
   local lines = api.nvim_buf_get_lines(buf, sec.head, sec.last, false)
   local old = api.nvim_buf_get_lines(target, 0, -1, false)
   local at = #old == 1 and old[1] == '' and 0 or #old
@@ -323,7 +342,8 @@ function M.history(buf, pending_only, callback)
         collect(result.code == 0 and vim.split(result.stdout or '', '\0', { plain = true, trimempty = true }) or {})
       end))
   else
-    collect(vim.fn.globpath(root, '**/*.md', false, true))
+    vim.notify('Install ripgrep to search closed notes', vim.log.levels.WARN)
+    collect({})
   end
 end
 
