@@ -11,6 +11,7 @@ function M.run(opts, callbacks)
   local job, closing, finished, aborting, result_error
   local pending, stderr, requests, permissions = '', '', {}, {}
   local next_id, prompting, last_message = 0, false, nil
+  local capabilities = {}
 
   local function send(message)
     if not closing and not finished then
@@ -57,11 +58,13 @@ function M.run(opts, callbacks)
 
   local function prompt()
     prompting = true
-    local instruction = 'You are working with a Markdown note in Neovim. Use the agent-notes MCP read_section and replace_section tools to read or edit its live editable body. Use them instead of disk tools for note edits. Edit only when requested; otherwise answer normally. Read the section when you need its current contents.\n\n'
-    request('session/prompt', {
-      sessionId = session,
-      prompt = { { type = 'text', text = instruction .. opts.prompt } },
-    }, function(result)
+    local instruction = 'You are working in a live Markdown idea in Neovim. Discover the agent-notes MCP tools with tool_search if necessary. Read the current section with read_section. Use edit_section for a targeted change, append_section for reports, replace_section for a requested rewrite, and rename_section only when asked or when the heading is a New idea placeholder. Never use file tools to write this note. Preserve prompts and other headings. Use ask_user when a decision needs clarification. Finish your final response with a short "Result: ..." summary, or "Result: Pending: ..." when further action is needed.\n\n'
+    local blocks = { { type = 'text', text = instruction .. opts.prompt } }
+    if opts.images and #opts.images > 0 then
+      assert((capabilities.promptCapabilities or {}).image, 'Agent does not accept image prompts')
+      vim.list_extend(blocks, opts.images)
+    end
+    request('session/prompt', { sessionId = session, prompt = blocks }, function(result)
       prompting = false
       if aborting or result.stopReason == 'cancelled' then
         finish 'Cancelled'
@@ -75,12 +78,16 @@ function M.run(opts, callbacks)
 
   local function initialize(result)
     assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
+    capabilities = result.agentCapabilities or {}
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
     if session then
-      assert((result.agentCapabilities or {}).loadSession, 'This ACP agent cannot reload sessions')
       params.sessionId = session
-      -- History replay is ignored until the live prompt starts.
-      request('session/load', params, prompt, 60000)
+      if (capabilities.sessionCapabilities or {}).resume then
+        request('session/resume', params, prompt, 60000)
+      else
+        assert(capabilities.loadSession, 'This ACP agent cannot reload sessions')
+        request('session/load', params, prompt, 60000)
+      end
     else
       request('session/new', params, function(created)
         assert(type(created.sessionId) == 'string' and created.sessionId ~= '', 'ACP did not return a session ID')
@@ -110,8 +117,16 @@ function M.run(opts, callbacks)
           end
           callbacks.text(content.text)
         end
-      elseif update.sessionUpdate == 'tool_call' then
-        callbacks.status(update.title or 'Tool running')
+      elseif update.sessionUpdate == 'tool_call' or update.sessionUpdate == 'tool_call_update' then
+        if update.title and update.status ~= 'completed' and update.status ~= 'failed' then
+          callbacks.status(update.title)
+        end
+        if callbacks.activity then callbacks.activity(update) end
+        for i, content in ipairs(type(update.content) == 'table' and update.content or {}) do
+          if content.type == 'diff' and callbacks.diff and update.status ~= 'failed' then
+            callbacks.diff(tostring(update.toolCallId) .. ':' .. i, content.path, content.oldText, content.newText)
+          end
+        end
       end
     elseif message.method == 'session/request_permission' and message.id ~= nil then
       local params = message.params or {}
@@ -121,17 +136,18 @@ function M.run(opts, callbacks)
         return
       end
       callbacks.status 'Awaiting permission'
-      vim.ui.select(params.options or {}, {
-        prompt = (params.toolCall or {}).title or 'Agent permission',
-        format_item = function(item)
-          return item.name
-        end,
-      }, function(choice)
+      local function answered(choice)
         local ok, err = pcall(answer_permission, message.id, choice)
-        if not ok then
-          finish(tostring(err))
-        end
-      end)
+        if not ok then finish(tostring(err)) end
+      end
+      if callbacks.permission then
+        callbacks.permission(params, answered)
+      else
+        vim.ui.select(params.options or {}, {
+          prompt = (params.toolCall or {}).title or 'Agent permission',
+          format_item = function(item) return item.name end,
+        }, answered)
+      end
     elseif message.method and message.id ~= nil then
       send { id = message.id, error = { code = -32601, message = 'Unsupported client method: ' .. message.method } }
     elseif message.id ~= nil then
