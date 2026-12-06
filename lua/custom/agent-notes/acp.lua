@@ -79,23 +79,82 @@ function M.run(opts, callbacks)
   local function initialize(result)
     assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
     capabilities = result.agentCapabilities or {}
+    local session_caps = capabilities.sessionCapabilities or {}
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
-    if session then
+
+    local function persist()
+      assert(type(session) == 'string' and session ~= '', 'ACP did not return a session ID')
+      assert(vim.fn.writefile({ session }, path) == 0, 'Could not save ACP session ID')
+      prompt()
+    end
+    local function load()
       params.sessionId = session
-      if (capabilities.sessionCapabilities or {}).resume then
-        request('session/resume', params, prompt, 60000)
+      if session_caps.resume then
+        request('session/resume', params, persist, 60000)
       else
         assert(capabilities.loadSession, 'This ACP agent cannot reload sessions')
-        request('session/load', params, prompt, 60000)
+        request('session/load', params, persist, 60000)
       end
-    else
+    end
+    local function new()
       request('session/new', params, function(created)
-        assert(type(created.sessionId) == 'string' and created.sessionId ~= '', 'ACP did not return a session ID')
         session = created.sessionId
-        assert(vim.fn.writefile({ session }, path) == 0, 'Could not save ACP session ID')
-        prompt()
+        persist()
       end, 60000)
     end
+    if session then
+      return load()
+    end
+    if not opts.pick_session or not session_caps.list or not (session_caps.resume or capabilities.loadSession) then
+      return new()
+    end
+
+    -- Like Linkarzu's conversation picker, optionally attach a previous
+    -- terminal conversation from the chosen directory to a new idea.
+    local linked = {}
+    for _, file in ipairs(vim.fn.globpath(dir, '*.session', false, true)) do
+      local ok, lines = pcall(vim.fn.readfile, file)
+      if ok and lines[1] then linked[lines[1]] = true end
+    end
+    local choices = { { title = 'New conversation' } }
+    local seen = {}
+    local pages = 0
+    local function list(cursor)
+      pages = pages + 1
+      request('session/list', { cwd = opts.cwd, cursor = cursor }, function(result)
+        for _, item in ipairs(result.sessions or {}) do
+          local id = item.sessionId
+          if type(id) == 'string' and not linked[id] and not seen[id] then
+            seen[id] = true
+            table.insert(choices, item)
+          end
+        end
+        if type(result.nextCursor) == 'string' and #choices < 200 and pages < 10 then
+          return list(result.nextCursor)
+        end
+        if #choices == 1 then return new() end
+        callbacks.status 'Choose conversation'
+        vim.ui.select(choices, {
+          prompt = 'Agent conversation',
+          format_item = function(item)
+            return (item.title or item.sessionId) .. (item.updatedAt and '  ' .. item.updatedAt or '')
+          end,
+        }, function(choice)
+          if closing or finished then return end
+          if not choice then return finish 'Cancelled' end
+          local ok, err = pcall(function()
+            if choice.sessionId then
+              session = choice.sessionId
+              load()
+            else
+              new()
+            end
+          end)
+          if not ok then finish(tostring(err)) end
+        end)
+      end, 30000)
+    end
+    list()
   end
 
   local function handle(message)
