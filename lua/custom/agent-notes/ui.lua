@@ -225,9 +225,10 @@ end
 
 function M.save_run(id, key, changes, activity)
   local path = state_path(id, key, '.json')
-  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  vim.fn.mkdir(vim.fs.dirname(path), 'p', 448)
   assert(vim.fn.writefile({ vim.json.encode({ changes = changes, activity = activity }) }, path) == 0,
     'Could not save run history')
+  if vim.fn.has 'win32' == 0 then pcall(vim.uv.fs_chmod, path, 384) end
 end
 
 function M.read_run(id, key)
@@ -265,17 +266,48 @@ function M.archive_path(path)
     or (path:gsub('%.md$', '') .. archive_suffix)
 end
 
+local function archive_index(buf, sec, archive, remove)
+  local marker = '<!-- archived-idea:' .. sec.meta.id .. ' -->'
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  for _, index in ipairs(doc.sections(lines)) do
+    if index.title == 'AI archive' and not index.meta then
+      for i = index.head + 2, index.last do
+        if lines[i]:find(marker, 1, true) then
+          if remove then api.nvim_buf_set_lines(buf, i - 1, i, false, {}) end
+          return
+        end
+      end
+      if remove then return end
+      local file = vim.fs.basename(archive):gsub('%.md$', '')
+      local title = sec.title:gsub('[%[%]|#]', ' ')
+      local entry = '- [[' .. file .. '#' .. title .. '|' .. title .. ']] ' .. marker
+      api.nvim_buf_set_lines(buf, index.last, index.last, false, { entry })
+      return
+    end
+  end
+  if not remove then
+    local file = vim.fs.basename(archive):gsub('%.md$', '')
+    local title = sec.title:gsub('[%[%]|#]', ' ')
+    api.nvim_buf_set_lines(buf, #lines, #lines, false, {
+      '', '## AI archive', '', '- [[' .. file .. '#' .. title .. '|' .. title .. ']] ' .. marker,
+    })
+  end
+end
+
 -- Destination is written first. If it fails, the source is never deleted.
 function M.move_section(buf, sec)
   local path = api.nvim_buf_get_name(buf)
   assert(path ~= '' and vim.endswith(path, '.md'), 'Save the note before archiving')
-  local target = vim.fn.bufadd(M.archive_path(path))
+  local destination = M.archive_path(path)
+  local restoring = M.is_archive(path)
+  local target = vim.fn.bufadd(destination)
   vim.fn.bufload(target)
   assert(vim.bo[target].modifiable, 'Archive is not editable')
   for _, existing in ipairs(doc.sections(api.nvim_buf_get_lines(target, 0, -1, false))) do
     assert(not existing.meta or existing.meta.id ~= sec.meta.id, 'The destination already contains this session')
   end
   local lines = api.nvim_buf_get_lines(buf, sec.head, sec.last, false)
+  if restoring then archive_index(target, sec, path, true) end
   local old = api.nvim_buf_get_lines(target, 0, -1, false)
   local at = #old == 1 and old[1] == '' and 0 or #old
   local insert = at > 0 and { '' } or {}
@@ -287,6 +319,7 @@ function M.move_section(buf, sec)
     error('Could not save destination: ' .. tostring(err))
   end
   api.nvim_buf_set_lines(buf, sec.head, sec.last, false, {})
+  if not restoring then archive_index(buf, sec, destination, false) end
   local saved, save_err = pcall(api.nvim_buf_call, buf, function() vim.cmd 'update' end)
   if not saved then
     vim.notify('Destination saved, source still has unsaved changes: ' .. tostring(save_err), vim.log.levels.WARN)
