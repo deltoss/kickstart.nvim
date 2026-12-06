@@ -1,51 +1,78 @@
 # Agent notes
 
-Pi-powered conversations in Markdown, inspired by [Linkarzu's Claude Ideas](https://github.com/linkarzu/dotfiles-latest).
+Persistent AI conversations inside Markdown headings, with live section editing. Inspired by [Linkarzu's Claude Ideas](https://github.com/linkarzu/dotfiles-latest).
+
+## Setup
+
+Install [openma-pi-acp](https://github.com/openma-ai/pi-acp) alongside Pi (Pi >=1.3, <2; Node.js >=22.19). Use your existing Pi model and credentials.
+
+```sh
+npm install -g @openma/pi-acp
+```
+
+The `openma-pi-acp` executable must be on PATH. No custom Pi extension, Python, Kitty, or separate MCP configuration is required.
 
 ## Usage
-
-Requires a recent Pi version with the `agent_settled` RPC event, `pi` on PATH and a configured model. Trust project directories in Pi normally before using them here. No extra Neovim plugins, terminal integration or Python.
 
 ```markdown
 ## Home automation
 
-@ai: Research bed occupancy sensors.
-- Zigbee support
-- Budget options
+- Install MQTT broker
+- Configure Zigbee2MQTT
+- Research bed sensors
+
+@ai: Turn the checklist above into a prioritised plan.
 ```
 
-| Key (Markdown only) | Command | Action |
-| --- | --- | --- |
-| `_aa` | `:AgentNoteSend` | Send the pending prompt under the cursor, or the first pending prompt in the current H2. |
-| `_ar` | `:AgentNoteReply` | Insert a new prompt at the end of the current H2 and enter insert mode. |
-| `_ax` | `:AgentNoteAbort` | Cancel the active turn in the current H2. |
+| Markdown key | Action |
+| --- | --- |
+| `_aa` | Send the pending prompt under the cursor, or the first pending prompt in the current H2. |
+| `_ar` | Insert a follow-up at the end of the current H2. |
+| `_ax` | Cancel the active turn. |
 
-The keys use this config's local leader (`_`). Existing mappings are not replaced. Choose a working directory on the first turn; follow-ups reuse it. Press Esc then `_aa` to send. Indented bullets after a prompt are included until a blank line, heading, quote, code fence or another prompt. `- @ai:` works too.
+Choose the working directory on the first turn. Follow-ups reuse the same ACP session. Responses stream into the note. Prompts can include multiple lines and bullets until a blank line, heading, quote, code fence or another prompt. `- @ai:` also works. Save the note normally.
 
-Responses stream below the prompt in a Markdown blockquote. A response heading marks a prompt as submitted, including stopped runs, so pressing `_aa` again cannot accidentally resend it. To retry a stopped run, explicitly write a new prompt. Separate headings can run concurrently; a heading accepts one turn at a time. Save the note normally to retain the session reference and responses.
+## Live edits
 
-## Design
+Agents receive two MCP tools automatically:
 
-- Hidden JSON metadata immediately after the H2 stores the backend, session key and working directory. Keep this line when moving a section.
-- Pi JSONL sessions live under `stdpath('state')/agent-notes/pi/`. The adapter resumes the existing file and refuses to silently start over when an answered heading has lost its history.
-- Only the submitted prompt block is sent automatically. Pi's existing models, skills, tools and extensions are used, including the ability to modify files in its working directory.
-- Extmarks anchor writes in the live buffer; updates are batched. Editing elsewhere is fine, but keep the response block and heading metadata in place while streaming.
-- `pi.lua` owns the protocol; `init.lua` owns note parsing and UI. Other backends can implement `run(opts, callbacks) -> abort`.
+- `read_section`: reads the live, unsaved body of the active H2, above its first prompt.
+- `replace_section`: replaces that body using the revision returned by `read_section`. If the user changes the body in the meantime, the edit is rejected and the agent must read again.
+
+Edits preserve the H2, metadata, prompts, replies and other sections. H3 and lower headings can be added inside the body. Changes are normal Neovim buffer edits with undo history; they are not automatically saved to disk.
+
+The tools are scoped to the current turn. Cancellation and completion revoke access. The MCP tools are not a sandbox for the agent's ordinary filesystem or shell tools. Only use trusted agents and working directories. The bridge uses a local Neovim socket, not an HTTP listener.
+
+## Architecture
+
+- `init.lua`: Markdown parsing, extmark-based streaming, revision checks and UI.
+- `acp.lua`: ACP v1 session lifecycle, streaming, permissions and cancellation.
+- `mcp.lua`: stdio MCP bridge to the live Neovim buffer, using a separate clean Neovim process.
+- `pi.lua`: legacy native Pi RPC adapter for existing notes created before ACP was introduced; no live-editing tools.
+
+New headings default to ACP. The session ID is persisted under `stdpath('state')/agent-notes/acp/`; the hidden metadata links a heading to its local session. The configured ACP executable can be overridden before setup:
+
+```lua
+vim.g.agent_notes_acp_command = { 'openma-pi-acp' }
+```
+
+Other ACP agents can be configured with their own command if they support stdio MCP and session loading. Claude Code and Codex interoperability is not yet tested. Do not change the adapter for an existing session and expect its history to transfer.
 
 ## Limitations
 
-- Pending prompts are sent explicitly, one at a time. No automatic queue dispatch, session picker, images or live agent-driven note editing yet.
-- Standard Pi select, confirm and input dialogs use `vim.ui`; multiline extension editors are cancelled. Custom TUI components are unsupported. Ordinary conversational prompts are the supported workflow.
-- Sessions are local to Neovim state. Syncing Markdown alone does not sync conversation history. Do not run the same session simultaneously in two Neovim instances.
-- Claude Code and Codex adapters are not implemented yet.
+- The editable region is the body above the first `@ai:` prompt. Renaming H2 headings and editing transcripts are intentionally unsupported.
+- ACP v1 only. MCP tools are standard and independent of the ACP version.
+- ACP permission requests are supported; extension-specific interactive UI and ACP elicitation are not implemented.
+- One active turn per heading, explicit submissions only. No automatic prompt queues.
+- Session history is local. Syncing the note alone does not sync the agent session.
 
 ## Smoke test
 
-1. Create a Markdown note with two H2 headings, each containing an `@ai:` prompt. From the first heading, press `_aa`, select a working directory and check that streaming stays in the first section.
-2. Press `_ar`, write a multiline follow-up with bullets and submit it. Verify that `_aa` does not resend answered prompts.
-3. Send under the second heading and check that its context is independent. Edit the first section while the second streams.
-4. Save, restart Neovim and ask a follow-up under the first heading. Verify that Pi remembers the previous conversation.
-5. Cancel a turn with `_ax`. Verify that the stopped status is visible and the next prompt can be sent.
-6. Delete a response block during streaming or close the note. Verify that the agent stops instead of writing into an unrelated section.
+1. Create two H2 headings with independent prompts; run `_aa` from the first and check streaming.
+2. Ask Pi to reorder a checklist above the first prompt. Confirm the unsaved buffer changes while the second heading and transcript remain untouched.
+3. Edit the same body between read and replace; verify a stale revision is rejected. Verify ordinary undo works.
+4. Run `_ar`, write a follow-up, submit, and verify the original context is retained. Confirm answered prompts cannot be submitted again accidentally.
+5. Save and restart Neovim; ask a follow-up and verify session restoration without replaying old replies into the note.
+6. Cancel or close the note during a turn; verify no further MCP edits are accepted.
 
-References: [Pi RPC](https://docs.pi.dev/latest/rpc), [RPC commands](https://docs.pi.dev/latest/rpc-commands), [extension UI](https://docs.pi.dev/latest/rpc-extension-ui).
+References: [ACP v1](https://agentclientprotocol.com/protocol/v1/session-setup), [MCP](https://modelcontextprotocol.io/), [Pi ACP](https://github.com/openma-ai/pi-acp).
