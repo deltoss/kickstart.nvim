@@ -11,10 +11,14 @@ local function warn(message)
 end
 
 -- Return H2 boundaries outside fenced code. Rows are zero-based.
+local function fence_marker(line)
+  return line:match('^%s*(' .. string.rep(string.char(96), 3) .. '+)') or line:match('^%s*(~~~+)')
+end
+
 local function section_at(buf, row)
   local head, fence
   for i, line in ipairs(api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    local marker = line:match('^%s*(' .. string.rep(string.char(96), 3) .. '+)') or line:match('^%s*(~~~+)')
+    local marker = fence_marker(line)
     if marker then
       if not fence then
         fence = marker
@@ -62,7 +66,7 @@ local function pending_prompt(buf, head, last, cursor)
   local i, first, selected, resume, fence = 1, nil, nil, false, nil
   while i <= #lines do
     local line = lines[i]
-    local marker = line:match('^%s*(' .. string.rep(string.char(96), 3) .. '+)') or line:match('^%s*(~~~+)')
+    local marker = fence_marker(line)
     if marker then
       if not fence then
         fence = marker
@@ -77,7 +81,7 @@ local function pending_prompt(buf, head, last, cursor)
         while i < #lines do
           local next_line = lines[i + 1]
           if vim.trim(next_line) == '' or next_line:match('^#+%s+') or next_line:match('^%s*>')
-            or prompt_at(next_line) or next_line:match('^%s*' .. string.rep(string.char(96), 3)) or next_line:match('^%s*~~~') then
+            or prompt_at(next_line) or fence_marker(next_line) then
             break
           end
           i = i + 1
@@ -132,6 +136,7 @@ local function start(buf, head, row, prompt, meta, resume)
     end_row = head, end_col = #line_at(buf, head), invalidate = true, undo_restore = false,
   })
   local has_text, new_message = false, false
+  local pending, scheduled, closed, stream_error = {}, false, false, nil
 
   local function position()
     if not api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable then
@@ -173,9 +178,32 @@ local function start(buf, head, row, prompt, meta, resume)
     end
   end
 
+  -- Coalesce token events so streaming does not redraw and reparse the note for every token.
+  local function flush()
+    if #pending == 0 then
+      return
+    end
+    local pos = position()
+    if not pos then
+      error 'Response location changed or note closed; stopped Pi to protect the buffer'
+    end
+    local delta = table.concat(pending):gsub('\r\n', '\n')
+    pending = {}
+    local lines = vim.split(delta, '\n', { plain = true })
+    for i = 2, #lines do
+      lines[i] = '> ' .. lines[i]
+    end
+    api.nvim_buf_set_text(buf, pos[1], pos[2], pos[1], pos[2], lines)
+    expected_tail = #lines == 1 and expected_tail .. lines[1] or lines[#lines]
+    status 'Writing'
+  end
+
   local function done(err)
-    status(err and 'Stopped' or 'Done')
+    local ok, flush_err = pcall(flush)
+    err = stream_error or (not ok and tostring(flush_err)) or err
+    closed = true
     active[meta.id] = nil
+    status(err and 'Stopped' or 'Done')
     if api.nvim_buf_is_loaded(buf) then
       local _, _, header_row = position()
       if header_row and (err or not has_text) then
@@ -198,24 +226,31 @@ local function start(buf, head, row, prompt, meta, resume)
       new_message = true
     end,
     text = function(delta)
-      if type(delta) ~= 'string' or delta == '' then
+      if stream_error or type(delta) ~= 'string' or delta == '' then
         return
-      end
-      local pos = position()
-      if not pos then
-        error 'Response location changed or the note was closed; stopping Pi to protect the buffer'
       end
       if new_message and has_text then
         delta = '\n\n' .. delta
       end
       new_message, has_text = false, true
-      local lines = vim.split(delta:gsub('\r\n', '\n'), '\n', { plain = true })
-      for i = 2, #lines do
-        lines[i] = '> ' .. lines[i]
+      table.insert(pending, delta)
+      if not scheduled then
+        scheduled = true
+        vim.defer_fn(function()
+          scheduled = false
+          if closed then
+            return
+          end
+          local ok, err = pcall(flush)
+          if not ok then
+            stream_error = tostring(err)
+            pending = {}
+            if state.abort then
+              state.abort()
+            end
+          end
+        end, 80)
       end
-      api.nvim_buf_set_text(buf, pos[1], pos[2], pos[1], pos[2], lines)
-      expected_tail = #lines == 1 and expected_tail .. lines[1] or lines[#lines]
-      status 'Writing'
     end,
     status = status,
     done = done,
@@ -223,6 +258,7 @@ local function start(buf, head, row, prompt, meta, resume)
   local ok, abort = pcall(adapter.run, { id = meta.id, cwd = meta.cwd, prompt = prompt, resume = resume }, callbacks)
   if ok then
     state.abort = abort
+    status 'Running'
   else
     done(tostring(abort))
   end
@@ -321,7 +357,7 @@ function M.setup()
         { '<localleader>ar', M.reply, 'Reply to agent note' },
         { '<localleader>ax', M.abort, 'Cancel agent note' },
       } do
-        if vim.fn.maparg(mapping[1], 'n') == '' then
+        if vim.fn.maparg(mapping[1]:gsub('<localleader>', vim.g.maplocalleader or '\\'), 'n') == '' then
           vim.keymap.set('n', mapping[1], mapping[2], { buffer = event.buf, desc = mapping[3] })
         end
       end
