@@ -130,7 +130,7 @@ local function attachment_content(buf, text)
     table.insert(paths, path:match('^[^|]+'))
   end
   for path in text:gmatch('!%[[^%]]*%]%(([^%)]+)%)') do
-    table.insert(paths, path:gsub('^<', ''):gsub('>$', ''))
+    table.insert(paths, (path:gsub('^<', ''):gsub('>$', '')))
   end
   local note = api.nvim_buf_get_name(buf)
   local dir = note ~= '' and vim.fs.dirname(note) or vim.fn.getcwd()
@@ -197,7 +197,7 @@ start = function(buf, sec, item, resume)
     end_row = log.header, end_col = #'> **AI**', invalidate = true, undo_restore = false,
   })
   local anchor = api.nvim_buf_set_extmark(buf, marks, log.tail, 2, { right_gravity = true, undo_restore = false })
-  local state = { buf = buf, status = 'Running', changes = {}, answers = {}, tool_diffs = {} }
+  local state = { buf = buf, status = 'Running', changes = {}, answers = {}, tool_diffs = {}, activity = {}, tools = {}, run_key = log.key }
   active[id] = state
   local expected_tail = '> '
   local pending, response = {}, {}
@@ -219,6 +219,7 @@ start = function(buf, sec, item, resume)
   end
 
   local function status(label)
+    label = tostring(label):gsub('[\r\n]+', ' '):sub(1, 160)
     if state.status ~= label then
       state.status = label
       refresh_later(buf)
@@ -341,10 +342,21 @@ start = function(buf, sec, item, resume)
       refresh_later(buf)
     end
     for _, diff in pairs(state.tool_diffs) do table.insert(state.changes, diff) end
-    local saved, save_err = pcall(ui.save_diff, id, state.changes)
+    local saved, save_err = pcall(ui.save_run, id, log.key, state.changes, state.activity)
     if not saved then warn(save_err) end
-    if err then warn(err) else vim.notify('Agent notes: ' .. sec.title .. ' ' .. final_status:lower()) end
-    if not err then continue_queue(buf, id) end
+    if err then
+      warn(err)
+    else
+      local latest = doc.find(buf, id)
+      local title = latest and latest.title or sec.title
+      vim.notify('Agent notes: ' .. title .. ' ' .. final_status:lower())
+      -- A queued follow-up already has focus on this idea; do not interrupt it.
+      if latest and #doc.prompts(latest) > 0 then
+        continue_queue(buf, id)
+      else
+        ui.result(title, result ~= '' and result or 'Done', table.concat(state.changes, '\n\n'))
+      end
+    end
   end
 
   local callbacks = {
@@ -379,14 +391,34 @@ start = function(buf, sec, item, resume)
     end,
     diff = function(key, path, before, after)
       if type(after) == 'string' then
-        state.tool_diffs[key] = ui.diff(path or 'project file', before or '', after)
+        state.tool_diffs[key] = ui.diff(type(path) == 'string' and path or 'project file',
+          type(before) == 'string' and before or '', after)
+      end
+    end,
+    activity = function(update)
+      local tool_id = update.toolCallId
+      if type(tool_id) ~= 'string' then return end
+      local tool = state.tools[tool_id]
+      if not tool then
+        tool = {}
+        state.tools[tool_id] = tool
+        table.insert(state.activity, tool)
+      end
+      if type(update.title) == 'string' then tool.title = update.title end
+      if type(update.status) == 'string' then tool.status = update.status end
+      for _, field in ipairs { 'rawInput', 'rawOutput' } do
+        if update[field] ~= nil and update[field] ~= vim.NIL then
+          local ok, encoded = pcall(vim.json.encode, update[field])
+          if ok then tool[field] = encoded:sub(1, 12000) end
+        end
       end
     end,
     done = done,
   }
   local prompt = item.text
   if item.context then prompt = 'Follow up on this earlier exchange:\n' .. item.context .. '\n\n' .. prompt end
-  local opts = { id = id, cwd = meta.cwd, prompt = prompt, resume = resume, command = command, images = images }
+  local opts = { id = id, cwd = meta.cwd, prompt = prompt, resume = resume, command = command,
+    images = images, pick_session = not sec.title:match('^New idea') }
   if meta.backend == 'acp' then
     opts.mcp_servers = {
       { name = 'agent-notes', command = vim.v.progpath, args = { '-l', bridge, address, state.token }, env = {} },
@@ -436,6 +468,7 @@ function M.send()
     assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing a folder')
     local current_sec = doc.at(buf, pos[1])
     assert(current_sec and current_sec.head == pos[1] and not current_sec.meta and not current_sec.meta_error, 'Heading changed')
+    assert(not cwd:find('-->', 1, true) and not cwd:find('[\r\n]'), 'Invalid directory')
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
     assert(vim.fn.executable(command_for(meta)[1]) == 1, 'Install the ACP adapter: npm install -g @openma/pi-acp')
     api.nvim_buf_set_lines(buf, current_sec.head + 1, current_sec.head + 1, false, { doc.meta_line(meta) })
@@ -461,25 +494,54 @@ function M.abort()
 end
 
 function M.changes()
-  local _, sec = current()
+  local _, sec, row = current()
   assert(sec.meta, 'No agent session here')
+  local run = doc.entry_at(sec, row)
+  assert(run, 'No conversation entry here')
   local state = active[sec.meta.id]
-  local diff
-  if state then
-    local changes = vim.list_extend({}, state.changes)
+  local changes
+  if state and state.run_key == run.key then
+    changes = vim.list_extend({}, state.changes)
     for _, value in pairs(state.tool_diffs) do table.insert(changes, value) end
-    diff = table.concat(changes, '\n\n')
   else
-    diff = ui.read_diff(sec.meta.id)
+    changes = ui.read_run(sec.meta.id, run.key).changes or {}
   end
-  assert(diff ~= '', 'No changes recorded for the latest turn')
+  local diff = table.concat(changes, '\n\n')
+  assert(diff ~= '', 'No changes recorded for this turn')
   ui.float('Agent changes', diff, 'diff')
 end
 
 function M.conversation()
-  local _, sec = current()
-  assert(sec.log, 'No conversation log here')
-  ui.float(sec.title, table.concat(vim.list_slice(sec.lines, sec.log + 1, sec.last), '\n'), 'markdown')
+  local _, sec, row = current()
+  assert(sec.log and sec.meta, 'No conversation log here')
+  local output = {}
+  local state = active[sec.meta.id]
+  local fence = string.rep(string.char(96), 4)
+  local function append_activity(run)
+    if not run then return end
+    local activity = state and state.run_key == run.key and state.activity or ui.read_run(sec.meta.id, run.key).activity
+    if not activity or #activity == 0 then return end
+    table.insert(output, '\n**Tool activity**')
+    for _, tool in ipairs(activity) do
+      table.insert(output, '- ' .. (tool.title or 'Tool') .. ' [' .. (tool.status or 'pending') .. ']')
+      for _, field in ipairs { 'rawInput', 'rawOutput' } do
+        if tool[field] then
+          table.insert(output, '\n' .. fence .. 'json\n' .. tool[field] .. '\n' .. fence)
+        end
+      end
+    end
+    table.insert(output, '')
+  end
+  local run
+  for i = sec.log + 2, sec.last do
+    if sec.lines[i]:match('^#### .- | .+') then
+      append_activity(run)
+      run = doc.entry_at(sec, i - 1)
+    end
+    table.insert(output, sec.lines[i])
+  end
+  append_activity(run)
+  ui.float(sec.title, table.concat(output, '\n'), 'markdown')
 end
 
 function M.history(pending_only)
@@ -593,6 +655,10 @@ function M.setup()
   }
   for _, cmd in ipairs(commands) do
     api.nvim_create_user_command('AgentNote' .. cmd[1], guarded(cmd[3]), { desc = cmd[4] })
+  end
+  local question_key = (vim.g.maplocalleader or '\\') .. 'aq'
+  if vim.fn.maparg(question_key, 'n') == '' then
+    vim.keymap.set('n', '<localleader>aq', ui.answer, { desc = 'Answer pending agent question' })
   end
   local group = api.nvim_create_augroup('AgentNotes', { clear = true })
   api.nvim_create_autocmd('FileType', {
