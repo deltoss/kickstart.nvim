@@ -122,7 +122,7 @@ function M.run(opts, callbacks)
         end
         local line = pending:sub(1, newline - 1)
         pending = pending:sub(newline + 1)
-        local ok, event = pcall(vim.json.decode, (line:gsub('\r
+        local ok, event = pcall(vim.json.decode, (line:gsub('\r$', '')))
         if ok and type(event) == 'table' then
           local handled, err = pcall(handle, event)
           if not handled then
@@ -163,41 +163,6 @@ function M.run(opts, callbacks)
           finish('Cancelled (Pi did not acknowledge abort)')
         end
       end, 5000)
-    end
-  end
-end
-
-return M
-, '')))
-        if ok and type(event) == 'table' then
-          local handled, err = pcall(handle, event)
-          if not handled then
-            finish(tostring(err))
-          end
-        end
-      end
-    end,
-    on_stderr = function(_, data)
-      stderr = (stderr .. table.concat(data, '\n')):sub(-4000)
-    end,
-    on_exit = function(_, code)
-      finish(('Pi exited before completing the turn (%d): %s'):format(code, vim.trim(stderr)))
-    end,
-  })
-  assert(job > 0, 'Could not start Pi (is pi on PATH?)')
-  local ok, err = pcall(send, { id = 'prompt', type = 'prompt', message = opts.prompt })
-  if not ok then
-    finish(tostring(err))
-  end
-
-  return function()
-    if finished then
-      return
-    end
-    aborted = true
-    local sent, abort_err = pcall(send, { id = 'abort', type = 'abort' })
-    if not sent then
-      finish(tostring(abort_err))
     end
   end
 end
