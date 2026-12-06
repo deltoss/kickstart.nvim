@@ -16,7 +16,14 @@ return {
         theme = 'ayu_light',
       },
       sections = {
-        lualine_a = { 'mode', job_indicator },
+        lualine_a = {
+          'mode',
+          function()
+            local reg = vim.fn.reg_recording()
+            return reg ~= '' and ('REC @' .. reg) or ''
+          end,
+          job_indicator,
+        },
         lualine_b = { 'branch', 'diff', 'diagnostics' },
         lualine_c = {
           'filename',
