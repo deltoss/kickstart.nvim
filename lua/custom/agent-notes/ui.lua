@@ -1,8 +1,8 @@
 local M = {}
 local api = vim.api
 local doc = require 'custom.agent-notes.document'
-local questions, results = {}, {}
-local next_question, showing, quiet_until = 0, false, 0
+local questions = {}
+local next_question, showing = 0, false
 
 function M.folder(buf, callback)
   local note = api.nvim_buf_get_name(buf)
@@ -85,7 +85,6 @@ local function present(item)
     end
     if value == nil then
       item.deferred = true
-      M.quiet()
       vim.notify 'Agent question deferred; use _aq to answer'
       return
     end
@@ -120,7 +119,7 @@ local function present(item)
 end
 
 function M.maybe_question()
-  if showing or not safe_to_open() or vim.uv.now() < quiet_until then
+  if showing or not safe_to_open() then
     return
   end
   local oldest
@@ -131,25 +130,7 @@ function M.maybe_question()
   end
   if oldest then
     present(oldest)
-  elseif #results > 0 then
-    local item = table.remove(results, 1)
-    M.float(item.title, item.text, 'markdown')
   end
-end
-
-function M.quiet()
-  quiet_until = vim.uv.now() + 10000
-  vim.defer_fn(M.maybe_question, 10000)
-end
-
-function M.result(title, text, diff)
-  if vim.g.agent_notes_result_popup == false then return end
-  if diff and diff ~= '' then
-    local fence = string.rep(string.char(96), 4)
-    text = '## Changes\n' .. fence .. 'diff\n' .. diff .. '\n' .. fence .. '\n\n## Response\n\n' .. text
-  end
-  table.insert(results, { title = title, text = text })
-  vim.defer_fn(M.maybe_question, 300)
 end
 
 function M.ask(owner, prompt, options, callback, free_text)
@@ -213,29 +194,28 @@ function M.float(title, text, filetype)
     vim.keymap.set('n', key, function()
       if api.nvim_win_is_valid(win) then
         api.nvim_win_close(win, true)
-        M.quiet()
       end
     end, { buffer = buf, silent = true })
   end
 end
 
-local function state_path(id, key, extension)
-  return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'runs', id, key .. extension)
+local function diff_path(id, key)
+  return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'runs', id, key .. '.diff')
 end
 
-function M.save_run(id, key, changes, activity)
-  local path = state_path(id, key, '.json')
+function M.save_diff(id, key, changes)
+  if #changes == 0 then return end
+  local path = diff_path(id, key)
   vim.fn.mkdir(vim.fs.dirname(path), 'p', 448)
-  assert(vim.fn.writefile({ vim.json.encode({ changes = changes, activity = activity }) }, path) == 0,
-    'Could not save run history')
+  assert(vim.fn.writefile(vim.split(table.concat(changes, '\n\n'), '\n', { plain = true }), path) == 0,
+    'Could not save run diff')
   if vim.fn.has 'win32' == 0 then pcall(vim.uv.fs_chmod, path, 384) end
 end
 
-function M.read_run(id, key)
-  local path = state_path(id, key, '.json')
-  if vim.fn.filereadable(path) ~= 1 then return {} end
-  local ok, data = pcall(vim.json.decode, table.concat(vim.fn.readfile(path), '\n'))
-  return ok and type(data) == 'table' and data or {}
+function M.read_diff(id, key)
+  local path = diff_path(id, key)
+  if vim.fn.filereadable(path) ~= 1 then return '' end
+  return table.concat(vim.fn.readfile(path), '\n')
 end
 
 function M.diff(label, before, after)
@@ -254,77 +234,6 @@ function M.note_root(buf)
   end
   local name = api.nvim_buf_get_name(buf)
   return name ~= '' and vim.fs.dirname(name) or vim.fn.getcwd()
-end
-
-local archive_suffix = ' - AI Archive.md'
-function M.is_archive(path)
-  return vim.endswith(path, archive_suffix)
-end
-
-function M.archive_path(path)
-  return M.is_archive(path) and (path:sub(1, -#archive_suffix - 1) .. '.md')
-    or (path:gsub('%.md$', '') .. archive_suffix)
-end
-
-local function archive_index(buf, sec, archive, remove)
-  local marker = '<!-- archived-idea:' .. sec.meta.id .. ' -->'
-  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  for _, index in ipairs(doc.sections(lines)) do
-    if index.title == 'AI archive' and not index.meta then
-      for i = index.head + 2, index.last do
-        if lines[i]:find(marker, 1, true) then
-          if remove then api.nvim_buf_set_lines(buf, i - 1, i, false, {}) end
-          return
-        end
-      end
-      if remove then return end
-      local file = vim.fs.basename(archive):gsub('%.md$', '')
-      local title = sec.title:gsub('[%[%]|#]', ' ')
-      local entry = '- [[' .. file .. '#' .. title .. '|' .. title .. ']] ' .. marker
-      api.nvim_buf_set_lines(buf, index.last, index.last, false, { entry })
-      return
-    end
-  end
-  if not remove then
-    local file = vim.fs.basename(archive):gsub('%.md$', '')
-    local title = sec.title:gsub('[%[%]|#]', ' ')
-    api.nvim_buf_set_lines(buf, #lines, #lines, false, {
-      '', '## AI archive', '', '- [[' .. file .. '#' .. title .. '|' .. title .. ']] ' .. marker,
-    })
-  end
-end
-
--- Destination is written first. If it fails, the source is never deleted.
-function M.move_section(buf, sec)
-  local path = api.nvim_buf_get_name(buf)
-  assert(path ~= '' and vim.endswith(path, '.md'), 'Save the note before archiving')
-  local destination = M.archive_path(path)
-  local restoring = M.is_archive(path)
-  local target = vim.fn.bufadd(destination)
-  vim.fn.bufload(target)
-  assert(vim.bo[target].modifiable, 'Archive is not editable')
-  for _, existing in ipairs(doc.sections(api.nvim_buf_get_lines(target, 0, -1, false))) do
-    assert(not existing.meta or existing.meta.id ~= sec.meta.id, 'The destination already contains this session')
-  end
-  local lines = api.nvim_buf_get_lines(buf, sec.head, sec.last, false)
-  if restoring then archive_index(target, sec, path, true) end
-  local old = api.nvim_buf_get_lines(target, 0, -1, false)
-  local at = #old == 1 and old[1] == '' and 0 or #old
-  local insert = at > 0 and { '' } or {}
-  vim.list_extend(insert, lines)
-  api.nvim_buf_set_lines(target, at, at == 0 and #old or at, false, insert)
-  local ok, err = pcall(api.nvim_buf_call, target, function() vim.cmd 'update' end)
-  if not ok then
-    -- Leave a recoverable copy in the destination buffer, but not remove source.
-    error('Could not save destination: ' .. tostring(err))
-  end
-  api.nvim_buf_set_lines(buf, sec.head, sec.last, false, {})
-  if not restoring then archive_index(buf, sec, destination, false) end
-  local saved, save_err = pcall(api.nvim_buf_call, buf, function() vim.cmd 'update' end)
-  if not saved then
-    vim.notify('Destination saved, source still has unsaved changes: ' .. tostring(save_err), vim.log.levels.WARN)
-  end
-  return target
 end
 
 -- Search only the daily-note directory (or configured root), on demand.
@@ -356,10 +265,9 @@ function M.history(buf, pending_only, callback)
       end)
       if ok then
         for _, sec in ipairs(doc.sections(lines)) do
-          local archived = M.is_archive(path)
-          if sec.meta and (not pending_only or not archived and doc.is_pending(sec)) then
+          if sec.meta and (not pending_only or doc.is_pending(sec)) then
             table.insert(items, { path = path, id = sec.meta.id, row = sec.head, title = sec.title,
-              cwd = sec.meta.cwd, status = doc.is_pending(sec) and 'Pending' or doc.status(sec), archived = archived })
+              cwd = sec.meta.cwd, status = doc.is_pending(sec) and 'Pending' or doc.status(sec) })
           end
         end
       end

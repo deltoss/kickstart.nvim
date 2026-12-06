@@ -29,7 +29,7 @@ local function parse_meta(line)
   local ok, meta = pcall(vim.json.decode, line:sub(#M.prefix + 1, -5))
   if line:sub(-4) ~= ' -->' or not ok or type(meta) ~= 'table'
     or type(meta.id) ~= 'string' or #meta.id ~= 64 or not meta.id:match('^%x+$')
-    or type(meta.cwd) ~= 'string' or (meta.backend ~= 'acp' and meta.backend ~= 'pi') then
+    or type(meta.cwd) ~= 'string' or meta.backend ~= 'acp' then
     return nil, 'Invalid agent note metadata'
   end
   return meta
@@ -125,15 +125,9 @@ function M.prompts(sec)
         i = i + 1
         table.insert(parts, following)
       end
-      local after = i + 1
-      while after <= sec.last and vim.trim(lines[after]) == '' do
-        after = after + 1
-      end
-      local answered = lines[after] and lines[after]:match('^> %*%*Pi')
-      if answered then
-        resume = resume or lines[after] == '> **Pi**' -- older inline transcript format
-      elseif vim.trim(table.concat(parts, '\n')) ~= '' then
-        local item = { first = first - 1, last = i, text = vim.trim(table.concat(parts, '\n')),
+      local text = vim.trim(table.concat(parts, '\n'))
+      if text ~= '' then
+        local item = { first = first - 1, last = i, text = text,
           raw = table.concat(vim.list_slice(lines, first, i), '\n') }
         if sec.log and item.first > sec.log then
           -- Follow-ups written inside a folded conversation refer to that entry.
@@ -171,27 +165,21 @@ end
 function M.body(sec)
   local first = sec.head + (sec.meta and 2 or 1)
   local last = sec.log or sec.last
-  -- Preserve an old inline transcript if this is a pre-log note.
-  do
-    for i = first + 1, last do
-      if prompt_text(sec.lines[i]) then
-        local after = i + 1
-        while after <= last and not sec.lines[after]:match('^%s*>') and not prompt_text(sec.lines[after]) do
-          after = after + 1
-        end
-        if sec.lines[after] and sec.lines[after]:match('^> %*%*Pi') then
-          last = i - 1
-          break
-        end
-      end
-    end
-  end
   return first, last, table.concat(vim.list_slice(sec.lines, first + 1, last), '\n')
+end
+
+local function revision(sec, body)
+  return vim.fn.sha256(sec.title .. '\n' .. body)
 end
 
 function M.revision(sec)
   local _, _, body = M.body(sec)
-  return vim.fn.sha256(sec.title .. '\n' .. body)
+  return revision(sec, body)
+end
+
+function M.read(sec)
+  local _, _, body = M.body(sec)
+  return { heading = sec.title, text = body, revision = revision(sec, body) }
 end
 
 function M.validate_body(sec, text)
@@ -227,6 +215,36 @@ function M.validate_body(sec, text)
   end
   assert(vim.deep_equal(expected, actual), 'Replacement changes pending prompts; preserve them exactly')
   return lines
+end
+
+-- Apply one edit against the same snapshot the agent read. The caller
+-- records the diff; document.lua owns the write boundary.
+function M.edit(buf, sec, name, args)
+  local first, last, body = M.body(sec)
+  assert(args.revision == revision(sec, body), 'Section changed; read it again before editing')
+  if name == 'rename_section' then
+    local title = args.title
+    assert(type(title) == 'string' and vim.trim(title) ~= '' and #title <= 200
+      and not title:find('[\r\n%z]'), 'Invalid heading')
+    local before = sec.lines[sec.head + 1]
+    local after = '## ' .. vim.trim(title)
+    api.nvim_buf_set_lines(buf, sec.head, sec.head + 1, false, { after })
+    return 'note heading', before, after
+  end
+
+  local replacement = args.text
+  if name == 'edit_section' then
+    assert(type(args.old_text) == 'string' and args.old_text ~= ''
+      and type(args.new_text) == 'string', 'Invalid edit')
+    local a, b = body:find(args.old_text, 1, true)
+    assert(a and not body:find(args.old_text, a + 1, true), 'Old text must occur exactly once')
+    replacement = body:sub(1, a - 1) .. args.new_text .. body:sub(b + 1)
+  else
+    assert(name == 'replace_section', 'Unknown note tool')
+  end
+  local lines = M.validate_body(sec, replacement)
+  api.nvim_buf_set_lines(buf, first, last, false, lines)
+  return 'note body', body, table.concat(lines, '\n')
 end
 
 local function quote(text)

@@ -10,19 +10,13 @@ local function tool(name, description, properties, required)
 end
 local str = { type = 'string' }
 local tools = {
-  tool('read_section', 'Read the live editable body, heading and revision. Optionally include the conversation log.', {
-    include_log = { type = 'boolean' },
-  }),
-  tool('read_note', 'Read the current note, including unsaved content. Read-only. Use only when context outside the current section is needed.'),
+  tool('read_section', 'Read the live editable body, heading and revision.'),
   tool('replace_section', 'Replace the editable section body, preserving pending prompts. Read it first and pass the returned revision.', {
     revision = str, text = str,
   }, { 'revision', 'text' }),
   tool('edit_section', 'Replace an exact, unique substring in the editable section body. Read it first. Never use ordinary file tools to edit the live note.', {
     revision = str, old_text = str, new_text = str,
   }, { 'revision', 'old_text', 'new_text' }),
-  tool('append_section', 'Add text to the live section. H3 reports are inserted before older reports. Read the section first.', {
-    revision = str, text = str,
-  }, { 'revision', 'text' }),
   tool('rename_section', 'Rename the active H2 only when the user asks or it is a New idea placeholder. Read it first.', {
     revision = str, title = str,
   }, { 'revision', 'title' }),

@@ -1,12 +1,11 @@
 -- Run from the config root: nvim --headless -u NONE -l lua/custom/agent-notes/tests.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 local root = 'lua/custom/agent-notes/'
-for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua', 'pi.lua' } do
+for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua' } do
   assert(loadfile(root .. file))
 end
 
 local doc = require 'custom.agent-notes.document'
-local ui = require 'custom.agent-notes.ui'
 local api = vim.api
 local function equal(expected, actual)
   assert(vim.deep_equal(expected, actual), vim.inspect({ expected = expected, actual = actual }))
@@ -71,57 +70,27 @@ assert(not pcall(doc.validate_body, sec, replacement .. '\n## Escaped section'))
 assert(not pcall(doc.validate_body, sec, replacement .. '\n' .. fence))
 equal('Never change this', api.nvim_buf_get_lines(buf, -2, -1, false)[1])
 
--- A stopped first turn can be retried without inventing missing history.
+-- A failed initial turn does not require nonexistent history.
 local run = doc.entry_at(sec, sec.head)
 local entry = api.nvim_buf_get_lines(buf, run.row, run.row + 1, false)[1]
-api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { (entry:gsub('Running)
+api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { (entry:gsub('Running$', 'Stopped')) })
 sec = assert(doc.find(buf, id))
 local _, stopped_resume = doc.prompts(sec)
 equal(false, stopped_resume)
 entry = api.nvim_buf_get_lines(buf, run.row, run.row + 1, false)[1]
-api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { (entry:gsub('Stopped)
+api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { (entry:gsub('Stopped$', 'Done')) })
 sec = assert(doc.find(buf, id))
 local _, done_resume = doc.prompts(sec)
 equal(true, done_resume)
 
-equal('/notes/2026-12-06 - AI Archive.md', ui.archive_path('/notes/2026-12-06.md'))
-equal('/notes/2026-12-06.md', ui.archive_path('/notes/2026-12-06 - AI Archive.md'))
-api.nvim_buf_delete(buf, { force = true })
-print('Agent Notes document smoke tests passed')
-, 'Stopped')) })
+-- A stale edit must fail without changing the buffer.
+local snapshot = doc.read(sec)
+assert(not pcall(doc.edit, buf, sec, 'replace_section', { revision = revision, text = 'oops' }))
+equal(snapshot, doc.read(assert(doc.find(buf, id))))
+doc.edit(buf, sec, 'edit_section', { revision = snapshot.revision, old_text = 'Updated task', new_text = 'New task' })
 sec = assert(doc.find(buf, id))
-local _, stopped_resume = doc.prompts(sec)
-equal(false, stopped_resume)
-entry = api.nvim_buf_get_lines(buf, run.row, run.row + 1, false)[1]
-api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { entry:gsub('Stopped$', 'Done') })
-sec = assert(doc.find(buf, id))
-local _, done_resume = doc.prompts(sec)
-equal(true, done_resume)
-
-equal('/notes/2026-12-06 - AI Archive.md', ui.archive_path('/notes/2026-12-06.md'))
-equal('/notes/2026-12-06.md', ui.archive_path('/notes/2026-12-06 - AI Archive.md'))
-api.nvim_buf_delete(buf, { force = true })
-print('Agent Notes document smoke tests passed')
-, 'Done')) })
-sec = assert(doc.find(buf, id))
-local _, done_resume = doc.prompts(sec)
-equal(true, done_resume)
-
-equal('/notes/2026-12-06 - AI Archive.md', ui.archive_path('/notes/2026-12-06.md'))
-equal('/notes/2026-12-06.md', ui.archive_path('/notes/2026-12-06 - AI Archive.md'))
-api.nvim_buf_delete(buf, { force = true })
-print('Agent Notes document smoke tests passed')
-, 'Stopped')) })
-sec = assert(doc.find(buf, id))
-local _, stopped_resume = doc.prompts(sec)
-equal(false, stopped_resume)
-entry = api.nvim_buf_get_lines(buf, run.row, run.row + 1, false)[1]
-api.nvim_buf_set_lines(buf, run.row, run.row + 1, false, { entry:gsub('Stopped$', 'Done') })
-sec = assert(doc.find(buf, id))
-local _, done_resume = doc.prompts(sec)
-equal(true, done_resume)
-
-equal('/notes/2026-12-06 - AI Archive.md', ui.archive_path('/notes/2026-12-06.md'))
-equal('/notes/2026-12-06.md', ui.archive_path('/notes/2026-12-06 - AI Archive.md'))
+assert(doc.read(sec).text:find('New task', 1, true))
+assert(not doc.read(sec).text:find('Updated task', 1, true))
+equal('Never change this', api.nvim_buf_get_lines(buf, -2, -1, false)[1])
 api.nvim_buf_delete(buf, { force = true })
 print('Agent Notes document smoke tests passed')

@@ -58,12 +58,14 @@ function M.run(opts, callbacks)
 
   local function prompt()
     prompting = true
-    local instruction = 'You are working in a live Markdown idea in Neovim. Discover the agent-notes MCP tools with tool_search if necessary. Read the current section with read_section. Use edit_section for a targeted change, append_section for reports, replace_section for a requested rewrite, and rename_section only when asked or when the heading is a New idea placeholder. Never use file tools to write this note. Preserve prompts and other headings. Use ask_user when a decision needs clarification. Finish your final response with a short "Result: ..." summary, or "Result: Pending: ..." when further action is needed.\n\n'
-    local blocks = { { type = 'text', text = instruction .. opts.prompt } }
-    if opts.images and #opts.images > 0 then
-      assert((capabilities.promptCapabilities or {}).image, 'Agent does not accept image prompts')
-      vim.list_extend(blocks, opts.images)
-    end
+    local instruction = table.concat({
+      'You are working in a live Markdown section in Neovim.',
+      'Use the agent-notes MCP tools to read and edit this section, not filesystem tools.',
+      'Use edit_section for a targeted change, replace_section for a rewrite, and rename_section when asked or for a New idea heading.',
+      'Edit when requested; otherwise answer normally. Preserve pending prompts and other sections.',
+      'Use ask_user for clarification. End with "Result: Pending: ..." only if further action is needed.',
+    }, ' ')
+    local blocks = { { type = 'text', text = instruction .. '\n\n' .. opts.prompt } }
     request('session/prompt', { sessionId = session, prompt = blocks }, function(result)
       prompting = false
       if aborting or result.stopReason == 'cancelled' then
@@ -96,65 +98,13 @@ function M.run(opts, callbacks)
         request('session/load', params, persist, 60000)
       end
     end
-    local function new()
-      request('session/new', params, function(created)
-        session = created.sessionId
-        persist()
-      end, 60000)
-    end
     if session then
       return load()
     end
-    if not opts.pick_session or not session_caps.list or not (session_caps.resume or capabilities.loadSession) then
-      return new()
-    end
-
-    -- Like Linkarzu's conversation picker, optionally attach a previous
-    -- terminal conversation from the chosen directory to a new idea.
-    local linked = {}
-    for _, file in ipairs(vim.fn.globpath(dir, '*.session', false, true)) do
-      local ok, lines = pcall(vim.fn.readfile, file)
-      if ok and lines[1] then linked[lines[1]] = true end
-    end
-    local choices = { { title = 'New conversation' } }
-    local seen = {}
-    local pages = 0
-    local function list(cursor)
-      pages = pages + 1
-      request('session/list', { cwd = opts.cwd, cursor = cursor }, function(result)
-        for _, item in ipairs(result.sessions or {}) do
-          local id = item.sessionId
-          if type(id) == 'string' and not linked[id] and not seen[id] then
-            seen[id] = true
-            table.insert(choices, item)
-          end
-        end
-        if type(result.nextCursor) == 'string' and #choices < 200 and pages < 10 then
-          return list(result.nextCursor)
-        end
-        if #choices == 1 then return new() end
-        callbacks.status 'Choose conversation'
-        vim.ui.select(choices, {
-          prompt = 'Agent conversation',
-          format_item = function(item)
-            return (item.title or item.sessionId) .. (item.updatedAt and '  ' .. item.updatedAt or '')
-          end,
-        }, function(choice)
-          if closing or finished then return end
-          if not choice then return finish 'Cancelled' end
-          local ok, err = pcall(function()
-            if choice.sessionId then
-              session = choice.sessionId
-              load()
-            else
-              new()
-            end
-          end)
-          if not ok then finish(tostring(err)) end
-        end)
-      end, 30000)
-    end
-    list()
+    request('session/new', params, function(created)
+      session = created.sessionId
+      persist()
+    end, 60000)
   end
 
   local function handle(message)
@@ -180,7 +130,6 @@ function M.run(opts, callbacks)
         if update.title and update.status ~= 'completed' and update.status ~= 'failed' then
           callbacks.status(update.title)
         end
-        if callbacks.activity then callbacks.activity(update) end
         for i, content in ipairs(type(update.content) == 'table' and update.content or {}) do
           if content.type == 'diff' and callbacks.diff and update.status ~= 'failed' then
             callbacks.diff(tostring(update.toolCallId) .. ':' .. i, content.path, content.oldText, content.newText)
