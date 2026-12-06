@@ -5,6 +5,7 @@ local ui = require 'custom.agent-notes.ui'
 local marks = api.nvim_create_namespace 'agent-notes'
 local decorations = api.nvim_create_namespace 'agent-notes-display'
 local active, queued, refreshing = {}, {}, {}
+local pending_warning_date
 local adapters = { acp = 'custom.agent-notes.acp', pi = 'custom.agent-notes.pi' }
 
 local function warn(message)
@@ -28,7 +29,7 @@ local function current()
     'Open an editable Markdown note')
   local row = api.nvim_win_get_cursor(0)[1] - 1
   local sec = doc.at(buf, row)
-  assert(sec and sec.title ~= 'Daily Note', 'Place the cursor under an idea H2')
+  assert(sec and sec.title ~= 'Daily Note' and sec.title ~= 'AI archive', 'Place the cursor under an idea H2')
   assert(not sec.meta_error, sec.meta_error)
   return buf, sec, row
 end
@@ -126,6 +127,7 @@ end
 
 local function attachment_content(buf, text)
   local paths, seen, blocks = {}, {}, {}
+  local total_bytes = 0
   for path in text:gmatch('!%[%[([^%]]+)%]%]') do
     table.insert(paths, path:match('^[^|]+'))
   end
@@ -153,7 +155,8 @@ local function attachment_content(buf, text)
       if not seen[file] then
         seen[file] = true
         local stat = assert(vim.uv.fs_stat(file))
-        assert(stat.size <= 10 * 1024 * 1024 and #blocks < 8, 'Image attachment limit exceeded')
+        total_bytes = total_bytes + stat.size
+        assert(stat.size <= 10 * 1024 * 1024 and total_bytes <= 20 * 1024 * 1024 and #blocks < 8, 'Image attachment limit exceeded')
         local fd = assert(vim.uv.fs_open(file, 'r', 438))
         local bytes = vim.uv.fs_read(fd, stat.size, 0)
         vim.uv.fs_close(fd)
@@ -639,6 +642,30 @@ function M.new_section()
   vim.cmd 'startinsert!'
 end
 
+local function warn_pending(buf)
+  local name = api.nvim_buf_get_name(buf)
+  local today = os.date('%Y-%m-%d')
+  if pending_warning_date == today or vim.bo[buf].filetype ~= 'markdown'
+    or ui.is_archive(name) or not vim.startswith(vim.fs.basename(name), today) then
+    return
+  end
+  pending_warning_date = today
+  local path = vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'pending-warning-date')
+  if vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] == today then return end
+  ui.history(buf, true, function(items)
+    local count = 0
+    for _, item in ipairs(items) do
+      if item.path ~= vim.fs.normalize(name) and vim.fs.basename(item.path):match('^%d%d%d%d%-%d%d%-%d%d')
+        and vim.fs.basename(item.path):sub(1, 10) < today then
+        count = count + 1
+      end
+    end
+    vim.fn.mkdir(vim.fs.dirname(path), 'p', 448)
+    vim.fn.writefile({ today }, path)
+    if count > 0 then vim.notify(('%d pending ideas in earlier daily notes (_ap)'):format(count)) end
+  end)
+end
+
 function M.setup()
   local commands = {
     { 'Send', 'aa', M.send, 'Send pending prompts' },
@@ -675,6 +702,9 @@ function M.setup()
   api.nvim_create_autocmd({ 'BufWinEnter', 'TextChanged', 'InsertLeave', 'FileChangedShellPost' }, {
     group = group, pattern = '*.md',
     callback = function(event) refresh_later(event.buf) end,
+  })
+  api.nvim_create_autocmd('BufWinEnter', {
+    group = group, pattern = '*.md', callback = function(event) warn_pending(event.buf) end,
   })
   api.nvim_create_autocmd({ 'CursorHold', 'InsertLeave', 'WinEnter' }, {
     group = group, callback = function() vim.defer_fn(ui.maybe_question, 300) end,
