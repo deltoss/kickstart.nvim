@@ -1,0 +1,224 @@
+local M = {}
+
+-- ACP v1 over newline-delimited JSON-RPC. No Pi-specific SDK or tool API.
+function M.run(opts, callbacks)
+  local dir = vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
+  vim.fn.mkdir(dir, 'p')
+  local path = vim.fs.joinpath(dir, opts.id .. '.session')
+  local session = vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
+  assert(not opts.resume or session, 'ACP history is missing for this heading')
+
+  local job, closing, finished, aborting, result_error
+  local pending, stderr, requests, permissions = '', '', {}, {}
+  local next_id, prompting, last_message = 0, false, nil
+
+  local function send(message)
+    if not closing and not finished then
+      message.jsonrpc = '2.0'
+      assert(vim.fn.chansend(job, vim.json.encode(message) .. '\n') > 0, 'ACP input closed')
+    end
+  end
+
+  local function finish(err)
+    if closing or finished then
+      return
+    end
+    closing, result_error = true, err
+    pcall(vim.fn.chanclose, job, 'stdin')
+    vim.defer_fn(function()
+      if not finished then
+        pcall(vim.fn.jobstop, job)
+      end
+    end, 3000)
+  end
+
+  local function request(method, params, callback, timeout)
+    next_id = next_id + 1
+    local id = next_id
+    requests[id] = callback
+    send { id = id, method = method, params = params }
+    if timeout then
+      vim.defer_fn(function()
+        if requests[id] and not closing and not finished then
+          finish(method .. ' timed out')
+        end
+      end, timeout)
+    end
+  end
+
+  local function answer_permission(id, option)
+    if not permissions[id] then
+      return
+    end
+    permissions[id] = nil
+    local outcome = option and { outcome = 'selected', optionId = option.optionId } or { outcome = 'cancelled' }
+    send { id = id, result = { outcome = outcome } }
+  end
+
+  local function prompt()
+    prompting = true
+    local instruction = 'You are working with a Markdown note in Neovim. Use the agent-notes MCP read_section and replace_section tools to read or edit its live editable body. Use them instead of disk tools for note edits. Edit only when requested; otherwise answer normally. Read the section when you need its current contents.\n\n'
+    request('session/prompt', {
+      sessionId = session,
+      prompt = { { type = 'text', text = instruction .. opts.prompt } },
+    }, function(result)
+      prompting = false
+      if aborting or result.stopReason == 'cancelled' then
+        finish 'Cancelled'
+      elseif result.stopReason ~= 'end_turn' then
+        finish('Agent stopped: ' .. tostring(result.stopReason))
+      else
+        finish()
+      end
+    end)
+  end
+
+  local function initialize(result)
+    assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
+    local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
+    if session then
+      assert((result.agentCapabilities or {}).loadSession, 'This ACP agent cannot reload sessions')
+      params.sessionId = session
+      -- History replay is ignored until the live prompt starts.
+      request('session/load', params, prompt, 60000)
+    else
+      request('session/new', params, function(created)
+        assert(type(created.sessionId) == 'string' and created.sessionId ~= '', 'ACP did not return a session ID')
+        session = created.sessionId
+        assert(vim.fn.writefile({ session }, path) == 0, 'Could not save ACP session ID')
+        prompt()
+      end, 60000)
+    end
+  end
+
+  local function handle(message)
+    if closing or finished then
+      return
+    end
+    if message.method == 'session/update' then
+      local params = message.params or {}
+      if not prompting or params.sessionId ~= session then
+        return
+      end
+      local update = params.update or {}
+      if update.sessionUpdate == 'agent_message_chunk' then
+        local content = update.content or {}
+        if content.type == 'text' then
+          if not last_message or (update.messageId and update.messageId ~= last_message) then
+            callbacks.message_start()
+            last_message = update.messageId or true
+          end
+          callbacks.text(content.text)
+        end
+      elseif update.sessionUpdate == 'tool_call' then
+        callbacks.status(update.title or 'Tool running')
+      end
+    elseif message.method == 'session/request_permission' and message.id ~= nil then
+      local params = message.params or {}
+      permissions[message.id] = true
+      if aborting or params.sessionId ~= session then
+        answer_permission(message.id)
+        return
+      end
+      callbacks.status 'Awaiting permission'
+      vim.ui.select(params.options or {}, {
+        prompt = (params.toolCall or {}).title or 'Agent permission',
+        format_item = function(item)
+          return item.name
+        end,
+      }, function(choice)
+        local ok, err = pcall(answer_permission, message.id, choice)
+        if not ok then
+          finish(tostring(err))
+        end
+      end)
+    elseif message.method and message.id ~= nil then
+      send { id = message.id, error = { code = -32601, message = 'Unsupported client method: ' .. message.method } }
+    elseif message.id ~= nil then
+      local callback = requests[message.id]
+      requests[message.id] = nil
+      if callback then
+        if message.error then
+          finish(message.error.message or 'ACP request failed')
+        else
+          callback(message.result or {})
+        end
+      end
+    end
+  end
+
+  job = vim.fn.jobstart(opts.command, {
+    cwd = opts.cwd,
+    on_stdout = function(_, data)
+      pending = pending .. table.concat(data, '\n')
+      while true do
+        local newline = pending:find('\n', 1, true)
+        if not newline then
+          break
+        end
+        local line = pending:sub(1, newline - 1)
+        pending = pending:sub(newline + 1)
+        if vim.trim(line) ~= '' then
+          local ok, message = pcall(vim.json.decode, line)
+          if not ok or type(message) ~= 'table' then
+            finish 'Invalid ACP JSON response'
+            return
+          end
+          local handled, err = pcall(handle, message)
+          if not handled then
+            finish(tostring(err))
+          end
+        end
+      end
+    end,
+    on_stderr = function(_, data)
+      stderr = (stderr .. table.concat(data, '\n')):sub(-4000)
+    end,
+    on_exit = function(_, code)
+      finished = true
+      local err = result_error
+      if not closing then
+        err = ('ACP exited unexpectedly (%d): %s'):format(code, vim.trim(stderr))
+      end
+      callbacks.done(err)
+    end,
+  })
+  assert(job > 0, 'Could not start ACP agent: ' .. opts.command[1])
+
+  local ok, err = pcall(request, 'initialize', {
+    protocolVersion = 1,
+    clientCapabilities = vim.empty_dict(),
+    clientInfo = { name = 'agent-notes', version = '0.1.0' },
+  }, initialize, 30000)
+  if not ok then
+    finish(tostring(err))
+  end
+
+  return function()
+    if closing or finished or aborting then
+      return
+    end
+    aborting = true
+    if not prompting then
+      finish 'Cancelled'
+      return
+    end
+    local sent, cancel_err = pcall(function()
+      for id in pairs(permissions) do
+        answer_permission(id)
+      end
+      send { method = 'session/cancel', params = { sessionId = session } }
+    end)
+    if not sent then
+      finish(tostring(cancel_err))
+    else
+      vim.defer_fn(function()
+        if not closing and not finished then
+          finish 'Cancelled (agent did not acknowledge cancellation)'
+        end
+      end, 5000)
+    end
+  end
+end
+
+return M
