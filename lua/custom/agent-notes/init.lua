@@ -149,7 +149,7 @@ local function validate_body(text)
         fence = nil
       end
     elseif not fence then
-      assert(not line:match('^##?%s+') and not prompt_at(line)
+      assert(not line:match('^%s*##?%s+') and not prompt_at(line)
         and not line:find(prefix, 1, true), 'Replacement must not introduce headings, prompts or session metadata')
     end
   end
@@ -162,6 +162,7 @@ end
 
 -- Called by the local MCP bridge. The token belongs to one active turn.
 function M.note_tool(token, name, args)
+  assert(type(token) == 'string' and token ~= '', 'Missing note turn token')
   for _, state in pairs(active) do
     if state.note_token == token and state.note_tool then
       return state.note_tool(name, args)
@@ -237,7 +238,9 @@ local function start(buf, head, row, prompt, meta, resume)
     state.note_token = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime()))
     state.note_tool = function(name, args)
       local _, current_head = position()
-      assert(current_head, 'The active note section changed or was closed')
+      local head_pos = api.nvim_buf_get_extmark_by_id(buf, status_ns, status_mark, { details = true })
+      assert(current_head and #head_pos > 0 and not head_pos[3].invalid and head_pos[1] == current_head,
+        'The active note section changed or was closed')
       local _, last = section_at(buf, current_head)
       local first, stop = editable_body(buf, current_head, last)
       local text = table.concat(api.nvim_buf_get_lines(buf, first, stop, false), '\n')
