@@ -27,6 +27,10 @@ return {
         lualine_b = { 'branch', 'diff', 'diagnostics' },
         lualine_c = {
           'filename',
+          function()
+            local notes = package.loaded['custom.agent-notes']
+            return notes and notes.statusline() or ''
+          end,
           {
             function()
               return vim.fn.fnamemodify(vim.fn.getcwd(), ':~')
