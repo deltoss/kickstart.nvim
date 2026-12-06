@@ -34,7 +34,7 @@ local function current()
 end
 
 local function agent_command()
-  return vim.g.agent_notes_acp_command or { 'openma-pi-acp' }
+  return vim.g.agent_notes_acp_command or { 'pi-acp' }
 end
 
 local function refresh(buf)
@@ -141,7 +141,7 @@ start = function(buf, sec, item, resume)
   assert(vim.fn.isdirectory(meta.cwd) == 1, 'Working directory does not exist: ' .. meta.cwd)
   local command = agent_command()
   assert(type(command) == 'table' and type(command[1]) == 'string' and vim.fn.executable(command[1]) == 1,
-    'Install the ACP adapter: npm install -g @openma/pi-acp')
+    'Install the ACP adapter: npm install -g pi-acp')
   local address = vim.v.servername
   if address == '' or address:match(':%d+$') then
     address = vim.fn.serverstart()
@@ -358,7 +358,7 @@ function M.send()
     assert(current_sec and current_sec.head == pos[1] and not current_sec.meta and not current_sec.meta_error, 'Heading changed')
     assert(not cwd:find('-->', 1, true) and not cwd:find('[\r\n]'), 'Invalid directory')
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
-    assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g @openma/pi-acp')
+    assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
     api.nvim_buf_set_lines(buf, current_sec.head + 1, current_sec.head + 1, false, { doc.meta_line(meta) })
     dispatch(buf, meta.id)
   end))

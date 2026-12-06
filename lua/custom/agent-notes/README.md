@@ -4,13 +4,13 @@ Linkarzu-inspired AI sessions in Markdown notes. Uses Pi via ACP v1 and a local 
 
 ## Setup
 
-Install [openma-pi-acp](https://github.com/openma-ai/pi-acp) alongside Pi (Pi >=1.3, <2; Node.js >=22.19). The `openma-pi-acp` command must be on PATH.
+Use [pi-acp](https://github.com/svkozak/pi-acp) alongside a recent Pi release with `registerMcpServer` and Node.js 22+. The `pi-acp` command must be on PATH.
 
 ```sh
-npm install -g @openma/pi-acp
+npm install -g pi-acp
 ```
 
-Uses existing Snacks UI, Zoxide, ripgrep, Lualine and Markdown folding. No additional Neovim plugins or custom Pi extension.
+Uses existing Snacks UI, Zoxide, ripgrep, Lualine and Markdown folding. No additional Neovim plugins. Install the companion Pi extension in `~/.pi/agent/extensions/agent-notes.ts` (managed by the AI configuration). It registers the note MCP server from `AGENT_NOTES_MCP` only for note sessions, because pi-acp does not forward ACP MCP descriptors. Regular Pi sessions are unaffected.
 
 ## Workflow
 
@@ -53,12 +53,12 @@ Use only trusted agents: MCP section limits do not sandbox their filesystem or s
 - `mcp.lua`: agent-independent stdio tool bridge.
 - `ui.lua`: existing picker integration, questions, diff and history views.
 
-ACP is the only backend. Existing ACP notes retain their metadata and session references. Sessions and diffs live under `stdpath('state')/agent-notes/`; diffs can contain sensitive project content. Syncing Markdown alone does not sync sessions. Avoid opening the same session in multiple editors. Other ACP agents must support client-provided MCP and session restoration; Claude Code and Codex remain untested.
+ACP is the only backend. The draft previously used a different ACP adapter; start with a fresh test note if you tested that version. ACP session IDs are adapter-specific. Sessions and diffs live under `stdpath('state')/agent-notes/`; diffs can contain sensitive project content. Syncing Markdown alone does not sync sessions. Avoid opening the same session in multiple editors. Other ACP agents must support client-provided MCP and session restoration; Claude Code and Codex remain untested.
 
 Optional settings:
 
 ```lua
-vim.g.agent_notes_acp_command = { 'openma-pi-acp' }
+vim.g.agent_notes_acp_command = { 'pi-acp' }
 -- vim.g.agent_notes_root = '~/Documents/Note Taking/Work-Zettelkasten/Dailies'
 -- vim.g.agent_notes_conceal_metadata = false
 ```

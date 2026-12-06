@@ -161,6 +161,9 @@ function M.run(opts, callbacks)
 
   job = vim.fn.jobstart(opts.command, {
     cwd = opts.cwd,
+    -- pi-acp inherits this environment but ignores ACP MCP descriptors.
+    -- A small Pi extension registers the same server for this session.
+    env = { AGENT_NOTES_MCP = vim.json.encode(opts.mcp_servers[1]) },
     on_stdout = function(_, data)
       pending = pending .. table.concat(data, '\n')
       while true do
