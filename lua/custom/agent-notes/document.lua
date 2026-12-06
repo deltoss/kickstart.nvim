@@ -99,7 +99,16 @@ end
 function M.prompts(sec)
   local lines = sec.lines
   local result, i, fence = {}, sec.head + 2, nil
-  local resume = sec.log ~= nil
+  local resume = false
+  if sec.log then
+    for j = sec.log + 2, sec.last do
+      local status = log_entry(lines[j])
+      if status == 'Done' or status == 'Pending' then
+        resume = true
+        break
+      end
+    end
+  end
   while i <= sec.last do
     local line = lines[i]
     local marker
@@ -122,7 +131,7 @@ function M.prompts(sec)
       end
       local answered = lines[after] and lines[after]:match('^> %*%*Pi')
       if answered then
-        resume = true -- older inline transcript format
+        resume = resume or lines[after] == '> **Pi**' -- older inline transcript format
       elseif vim.trim(table.concat(parts, '\n')) ~= '' then
         local item = { first = first - 1, last = i, text = vim.trim(table.concat(parts, '\n')),
           raw = table.concat(vim.list_slice(lines, first, i), '\n') }
@@ -163,7 +172,7 @@ function M.body(sec)
   local first = sec.head + (sec.meta and 2 or 1)
   local last = sec.log or sec.last
   -- Preserve an old inline transcript if this is a pre-log note.
-  if not sec.log then
+  do
     for i = first + 1, last do
       if prompt_text(sec.lines[i]) then
         local after = i + 1
@@ -235,13 +244,34 @@ function M.begin_turn(buf, sec, item)
     api.nvim_buf_set_lines(buf, sec.last, sec.last, false, { '', M.log_heading, '' })
     sec = assert(M.find(buf, sec.meta.id))
   end
-  local stamp = '#### ' .. os.date('%Y-%m-%d %H:%M:%S') .. ' | '
+  local timestamp = os.date('%Y-%m-%d %H:%M:%S')
+  local stamp = '#### ' .. timestamp .. ' | '
+  local index = 1
+  local existing = table.concat(sec.lines, '\n')
+  while existing:find(stamp, 1, true) do
+    index = index + 1
+    stamp = '#### ' .. timestamp .. ' (' .. index .. ') | '
+  end
   local lines = { '', stamp .. 'Running', '> **You**' }
   vim.list_extend(lines, quote(item.text))
   vim.list_extend(lines, { '', '> **AI**', '> ', '' })
   local at = sec.log + 1
   api.nvim_buf_set_lines(buf, at, at, false, lines)
-  return { entry = at + 1, header = at + #lines - 3, tail = at + #lines - 2, stamp = stamp }
+  return { entry = at + 1, header = at + #lines - 3, tail = at + #lines - 2, stamp = stamp, key = vim.fn.sha256(stamp) }
+end
+
+function M.entry_at(sec, row)
+  if not sec.log then return end
+  local first, selected
+  for i = sec.log + 2, sec.last do
+    local stamp = sec.lines[i]:match('^(#### .- | ).+$')
+    if stamp then
+      local entry = { row = i - 1, key = vim.fn.sha256(stamp) }
+      first = first or entry
+      if row >= entry.row then selected = entry end
+    end
+  end
+  return selected or first
 end
 
 -- Insert a reply after the current paragraph/list item or conversation entry.
@@ -262,6 +292,27 @@ function M.reply_row(sec, row)
       next_row = next_row + 1
     end
     return next_row, ''
+  end
+  local fence
+  for i = sec.head + 2, row + 1 do
+    fence = fence_step(lines[i], fence)
+  end
+  if fence then
+    for i = row + 2, sec.last do
+      fence = fence_step(lines[i], fence)
+      if not fence then return i, '' end
+    end
+    error 'Close the code fence before adding a prompt'
+  end
+  local hashes = (lines[row + 1] or ''):match('^(###+)%s+')
+  if hashes then
+    local at = row + 1
+    while at < (sec.log or sec.last) do
+      local next_heading = lines[at + 1]:match('^(#+)%s+')
+      if next_heading and #next_heading <= #hashes then break end
+      at = at + 1
+    end
+    return at, ''
   end
   local indent = (lines[row + 1] or ''):match('^(%s*)[-*+]%s+') or (lines[row + 1] or ''):match('^(%s*)%d+[.)]%s+')
   local limit = sec.log or sec.last
