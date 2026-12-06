@@ -4,7 +4,7 @@ M.prefix = '<!-- agent-note: '
 M.log_heading = '### AI log'
 
 local function fence_marker(line)
-  return line:match('^%s*(\x60\x60\x60+)') or line:match('^%s*(~~~+)')
+  return line:match('^%s*(```+)') or line:match('^%s*(~~~+)')
 end
 
 -- Scan only top-level Markdown headings, ignoring fenced code and blockquotes.
@@ -159,7 +159,8 @@ function M.status(sec)
 end
 
 function M.is_pending(sec)
-  return #M.prompts(sec) > 0 or M.status(sec) == 'Pending'
+  local status = M.status(sec)
+  return #M.prompts(sec) > 0 or status == 'Pending' or status == 'Stopped' or status == 'Interrupted'
 end
 
 function M.body(sec)

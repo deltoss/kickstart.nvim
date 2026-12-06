@@ -109,7 +109,7 @@ local function dispatch(buf, id)
 end
 
 local function drain_queue()
-  if api.nvim_get_mode().mode ~= 'n'
+  if not next(queued) or api.nvim_get_mode().mode ~= 'n'
     or api.nvim_win_get_config(api.nvim_get_current_win()).relative ~= '' then
     return
   end
@@ -163,7 +163,7 @@ start = function(buf, sec, item, resume)
   active[id] = state
   local expected_tail = '> '
   local pending, response = {}, {}
-  local new_message, has_text, scheduled, closed, stream_error
+  local scheduled, closed, stream_error
 
   local function position()
     if not api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable then return end
@@ -278,11 +278,8 @@ start = function(buf, sec, item, resume)
   end
 
   local callbacks = {
-    message_start = function() new_message = true end,
     text = function(delta)
       if stream_error or type(delta) ~= 'string' or delta == '' then return end
-      if new_message and has_text then delta = '\n\n' .. delta end
-      new_message, has_text = false, true
       table.insert(pending, delta)
       table.insert(response, delta)
       status 'Writing'
@@ -377,11 +374,14 @@ function M.reply()
 end
 
 function M.abort()
-  local _, sec = current()
+  local buf, sec = current()
   local id = sec.meta and sec.meta.id
   assert(id and (active[id] or queued[id]), 'No running or queued turn here')
   queued[id] = nil
-  if active[id] and active[id].abort then active[id].abort() end
+  if active[id] and active[id].abort then
+    active[id].abort()
+  end
+  refresh_later(buf)
 end
 
 function M.changes()
@@ -484,10 +484,12 @@ function M.setup()
   api.nvim_create_autocmd({ 'ModeChanged', 'WinEnter', 'CursorHold' }, {
     group = group,
     callback = function()
-      vim.schedule(function()
-        drain_queue()
-        ui.maybe_question()
-      end)
+      if next(queued) or ui.question_count() > 0 then
+        vim.schedule(function()
+          drain_queue()
+          ui.maybe_question()
+        end)
+      end
     end,
   })
   api.nvim_create_autocmd('BufUnload', {

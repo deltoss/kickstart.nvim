@@ -119,7 +119,7 @@ local function present(item)
 end
 
 function M.maybe_question()
-  if showing or not safe_to_open() then
+  if not next(questions) or showing or not safe_to_open() then
     return
   end
   local oldest

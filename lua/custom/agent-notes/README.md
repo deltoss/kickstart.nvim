@@ -53,7 +53,7 @@ Use only trusted agents: MCP section limits do not sandbox their filesystem or s
 - `mcp.lua`: agent-independent stdio tool bridge.
 - `ui.lua`: existing picker integration, questions, diff and history views.
 
-ACP is the only backend. Existing ACP notes retain their metadata and session references. Sessions and diffs live under `stdpath('state')/agent-notes/`; syncing Markdown alone does not sync sessions. Avoid opening the same session in multiple editors. Other ACP agents must support client-provided MCP and session restoration; Claude Code and Codex remain untested.
+ACP is the only backend. Existing ACP notes retain their metadata and session references. Sessions and diffs live under `stdpath('state')/agent-notes/`; diffs can contain sensitive project content. Syncing Markdown alone does not sync sessions. Avoid opening the same session in multiple editors. Other ACP agents must support client-provided MCP and session restoration; Claude Code and Codex remain untested.
 
 Optional settings:
 

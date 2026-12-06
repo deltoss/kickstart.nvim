@@ -3,15 +3,14 @@ local M = {}
 -- ACP v1 over newline-delimited JSON-RPC. No Pi-specific SDK or tool API.
 function M.run(opts, callbacks)
   local dir = vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
-  vim.fn.mkdir(dir, 'p')
+  vim.fn.mkdir(dir, 'p', 448)
   local path = vim.fs.joinpath(dir, opts.id .. '.session')
   local session = vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
   assert(not opts.resume or session, 'ACP history is missing for this heading')
 
   local job, closing, finished, aborting, result_error
   local pending, stderr, requests, permissions = '', '', {}, {}
-  local next_id, prompting, last_message = 0, false, nil
-  local capabilities = {}
+  local next_id, prompting = 0, false
 
   local function send(message)
     if not closing and not finished then
@@ -80,7 +79,7 @@ function M.run(opts, callbacks)
 
   local function initialize(result)
     assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
-    capabilities = result.agentCapabilities or {}
+    local capabilities = result.agentCapabilities or {}
     local session_caps = capabilities.sessionCapabilities or {}
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
 
@@ -120,10 +119,6 @@ function M.run(opts, callbacks)
       if update.sessionUpdate == 'agent_message_chunk' then
         local content = update.content or {}
         if content.type == 'text' then
-          if not last_message or (update.messageId and update.messageId ~= last_message) then
-            callbacks.message_start()
-            last_message = update.messageId or true
-          end
           callbacks.text(content.text)
         end
       elseif update.sessionUpdate == 'tool_call' or update.sessionUpdate == 'tool_call_update' then
@@ -148,14 +143,7 @@ function M.run(opts, callbacks)
         local ok, err = pcall(answer_permission, message.id, choice)
         if not ok then finish(tostring(err)) end
       end
-      if callbacks.permission then
-        callbacks.permission(params, answered)
-      else
-        vim.ui.select(params.options or {}, {
-          prompt = (params.toolCall or {}).title or 'Agent permission',
-          format_item = function(item) return item.name end,
-        }, answered)
-      end
+      callbacks.permission(params, answered)
     elseif message.method and message.id ~= nil then
       send { id = message.id, error = { code = -32601, message = 'Unsupported client method: ' .. message.method } }
     elseif message.id ~= nil then
