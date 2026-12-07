@@ -548,7 +548,8 @@ function M.continue_idea()
   ui.history(buf, false, function(items)
     local choices = {}
     for _, item in ipairs(items) do
-      if item.path ~= path and pcall(doc.link, path, item.path, item.title) then
+      if item.path ~= path and (not item.id or acp.has_session(item.id))
+        and pcall(doc.link, path, item.path, item.title) then
         table.insert(choices, item)
       end
     end
@@ -575,7 +576,8 @@ function M.continue_idea()
       end
       assert(source and (item.id and source.meta and source.meta.id == item.id
         or not item.id and doc.reference(source) == item.ref), 'Idea no longer exists or changed')
-      doc.resolve(target, source)
+      local _, root = doc.resolve(target, source)
+      assert(acp.has_session(root.meta.id), 'Original idea has no saved ACP session yet')
       local titles = {}
       for _, section in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
         titles[section.title] = true

@@ -41,7 +41,7 @@ end
 
 function M.get(cwd, command, callback)
   local id = key(cwd, command)
-  if not cache[id] then
+  if not cache[id] and vim.fn.filereadable(cache_path(id)) == 1 then
     local ok, items = pcall(function()
       return vim.json.decode(table.concat(vim.fn.readfile(cache_path(id)), '\n'))
     end)
@@ -57,9 +57,9 @@ function M.get(cwd, command, callback)
   local result
   local function done()
     local items = cache[id]
-    if result then items = M.cache(cwd, command, result) end
+    if result and not items then items = M.cache(cwd, command, result) end
     if not items then failed[id] = vim.uv.now() end
-    local waiters = pending[id]
+    local waiters = pending[id] or {}
     pending[id] = nil
     for _, waiter in ipairs(waiters) do pcall(waiter, items or {}) end
   end

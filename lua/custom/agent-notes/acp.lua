@@ -4,6 +4,11 @@ local function session_dir()
   return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
 end
 
+function M.has_session(id)
+  local path = vim.fs.joinpath(session_dir(), id .. '.session')
+  return vim.fn.filereadable(path) == 1 and (vim.fn.readfile(path, '', 1)[1] or '') ~= ''
+end
+
 function M.attach(session)
   assert(type(session) == 'string' and session ~= '' and not session:find('[\r\n%z]'), 'Invalid ACP session ID')
   local dir = session_dir()
