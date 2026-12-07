@@ -1,7 +1,7 @@
 -- Run from the config root: nvim --headless -u NONE -l lua/custom/agent-notes/tests.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 local root = 'lua/custom/agent-notes/'
-for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua', 'completion.lua', 'turn.lua' } do
+for _, file in ipairs { 'init.lua', 'document.lua', 'acp.lua', 'mcp.lua', 'completion.lua', 'conversation.lua', 'turn.lua', 'ideas.lua', 'sessions.lua', 'questions.lua', 'changes.lua', 'util.lua' } do
   assert(loadfile(root .. file))
 end
 
@@ -244,7 +244,7 @@ vim.fn.delete(vim.fs.joinpath(vim.fn.stdpath 'cache', 'agent-notes', 'commands',
 api.nvim_buf_delete(skill_buf, { force = true })
 -- Exercise turn lifecycle without invoking an LLM or adapter.
 local turn = require 'custom.agent-notes.turn'
-local ui = require 'custom.agent-notes.ui'
+local review = require 'custom.agent-notes.changes'
 local turn_buf = api.nvim_create_buf(false, true)
 api.nvim_buf_set_lines(turn_buf, 0, -1, false, {
   '## Active idea', doc.meta_line(meta), '', '@ai: Test', '', '## Neighbor', 'Keep me',
@@ -252,8 +252,8 @@ api.nvim_buf_set_lines(turn_buf, 0, -1, false, {
 local turn_section = doc.at(turn_buf, 0)
 local finish_count, final_status = 0, nil
 local callbacks
-local real_save_diff = ui.save_diff
-ui.save_diff = function() end
+local real_save_diff = review.save_diff
+review.save_diff = function() end
 acp.run = function(_, handlers)
   callbacks = handlers
   return function() handlers.done('Cancelled') end
@@ -282,5 +282,13 @@ equal(0, #api.nvim_buf_get_extmarks(turn_buf, namespace, 0, -1, {}))
 equal('Keep me', api.nvim_buf_get_lines(turn_buf, -2, -1, false)[1])
 api.nvim_buf_delete(turn_buf, { force = true })
 acp.run = real_run
-ui.save_diff = real_save_diff
+review.save_diff = real_save_diff
+-- Loading the entry point registers all feature commands without starting an agent.
+local agent_notes = require 'custom.agent-notes'
+agent_notes.setup()
+for _, name in ipairs { 'Send', 'Reply', 'Abort', 'Question', 'Changes', 'History', 'Pending', 'New', 'Continue', 'Directory', 'Import' } do
+  equal(2, vim.fn.exists(':AgentNote' .. name))
+end
+equal('function', type(agent_notes.note_tool))
+equal('', agent_notes.statusline())
 print('Agent Notes document smoke tests passed')

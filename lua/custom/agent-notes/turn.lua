@@ -1,7 +1,8 @@
 local M = {}
 local api = vim.api
 local doc = require 'custom.agent-notes.document'
-local ui = require 'custom.agent-notes.ui'
+local questions = require 'custom.agent-notes.questions'
+local review = require 'custom.agent-notes.changes'
 local acp = require 'custom.agent-notes.acp'
 
 local function line_at(buf, row)
@@ -72,7 +73,7 @@ function M.new(opts)
   end
 
   local function record_diff(label, before, after)
-    local diff = ui.diff(label, before, after)
+    local diff = review.diff(label, before, after)
     if diff ~= '' then table.insert(changes, diff) end
   end
 
@@ -92,7 +93,7 @@ function M.new(opts)
       end
       status 'Awaiting answer'
       local question_id
-      question_id = ui.ask(id, args.question, options, function(answer)
+      question_id = questions.ask(id, args.question, options, function(answer)
         answers[question_id] = answer
         status 'Running'
       end, true)
@@ -131,7 +132,7 @@ function M.new(opts)
     err = stream_error or (not ok and tostring(flush_err)) or err
     closed = true
     state.token = nil
-    ui.clear_questions(id)
+    questions.clear(id)
     local result = table.concat(response)
     local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
     local latest
@@ -154,7 +155,7 @@ function M.new(opts)
     if api.nvim_buf_is_valid(buf) then
       for _, mark in ipairs { entry, header, anchor } do pcall(api.nvim_buf_del_extmark, buf, marks, mark) end
     end
-    local saved, save_err = pcall(ui.save_diff, id, log.key, state.diffs())
+    local saved, save_err = pcall(review.save_diff, id, log.key, state.diffs())
     if not saved then opts.on_warning(save_err) end
     opts.on_done(err, latest, final_status)
   end
@@ -188,14 +189,14 @@ function M.new(opts)
     status = status,
     permission = function(params, answer)
       status 'Awaiting permission'
-      ui.ask(id, (params.toolCall or {}).title or 'Agent permission', params.options, function(choice)
+      questions.ask(id, (params.toolCall or {}).title or 'Agent permission', params.options, function(choice)
         answer(choice)
         status 'Running'
       end, false)
     end,
     diff = function(key, path, before, after)
       if type(after) == 'string' then
-        tool_diffs[key] = ui.diff(type(path) == 'string' and path or 'project file',
+        tool_diffs[key] = review.diff(type(path) == 'string' and path or 'project file',
           type(before) == 'string' and before or '', after)
       end
     end,
@@ -213,7 +214,7 @@ function M.new(opts)
     if closed then return end
     state.abort = function()
       state.token = nil
-      ui.clear_questions(id)
+      questions.clear(id)
       abort()
     end
     opts.on_change()

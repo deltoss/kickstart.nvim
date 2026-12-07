@@ -430,4 +430,35 @@ function M.reply_row(sec, row)
   return next_row, indent and indent .. '- ' or ''
 end
 
+local heading_marks = api.nvim_create_namespace 'agent-notes-heading-picker'
+
+function M.current()
+  local buf = api.nvim_get_current_buf()
+  assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].buftype == '' and vim.bo[buf].modifiable,
+    'Open an editable Markdown note')
+  local row = api.nvim_win_get_cursor(0)[1] - 1
+  local sec = M.at(buf, row)
+  assert(sec and sec.title ~= 'Daily Note', 'Place the cursor under an idea H2')
+  assert(not sec.meta_error, sec.meta_error)
+  return buf, sec, row
+end
+
+-- Track a fresh heading across an asynchronous picker. Consume the mark once.
+function M.track_unbound_heading(buf, sec)
+  local mark = api.nvim_buf_set_extmark(buf, heading_marks, sec.head, 0, {
+    end_row = sec.head, end_col = #(api.nvim_buf_get_lines(buf, sec.head, sec.head + 1, false)[1] or ''), invalidate = true, undo_restore = false,
+  })
+  return function(selected)
+    if not api.nvim_buf_is_loaded(buf) then return end
+    local pos = api.nvim_buf_get_extmark_by_id(buf, heading_marks, mark, { details = true })
+    api.nvim_buf_del_extmark(buf, heading_marks, mark)
+    if not selected then return end
+    assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing')
+    local section = M.at(buf, pos[1])
+    assert(section and section.head == pos[1] and not section.meta and not section.meta_error
+      and not doc.reference(section), 'Heading changed')
+    return section
+  end
+end
+
 return M
