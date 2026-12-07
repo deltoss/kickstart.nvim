@@ -283,6 +283,19 @@ equal('Keep me', api.nvim_buf_get_lines(turn_buf, -2, -1, false)[1])
 api.nvim_buf_delete(turn_buf, { force = true })
 acp.run = real_run
 review.save_diff = real_save_diff
+-- An async directory or import picker must follow a moved heading, not its old row.
+local picker_buf = api.nvim_create_buf(false, true)
+api.nvim_buf_set_lines(picker_buf, 0, -1, false, { '## Unbound', '@ai: Test' })
+local choose = doc.track_unbound_heading(picker_buf, doc.at(picker_buf, 0))
+api.nvim_buf_set_lines(picker_buf, 0, 0, false, { '# Daily Note', '' })
+equal(2, choose(true).head)
+local cancel = doc.track_unbound_heading(picker_buf, doc.at(picker_buf, 2))
+equal(nil, cancel(false))
+local stale = doc.track_unbound_heading(picker_buf, doc.at(picker_buf, 2))
+api.nvim_buf_set_lines(picker_buf, 3, 3, false, { doc.meta_line(meta) })
+assert(not pcall(stale, true))
+api.nvim_buf_delete(picker_buf, { force = true })
+
 -- Loading the entry point registers all feature commands without starting an agent.
 local agent_notes = require 'custom.agent-notes'
 agent_notes.setup()

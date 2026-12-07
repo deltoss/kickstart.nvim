@@ -456,7 +456,7 @@ function M.track_unbound_heading(buf, sec)
     assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing')
     local section = M.at(buf, pos[1])
     assert(section and section.head == pos[1] and not section.meta and not section.meta_error
-      and not doc.reference(section), 'Heading changed')
+      and not M.reference(section), 'Heading changed')
     return section
   end
 end
