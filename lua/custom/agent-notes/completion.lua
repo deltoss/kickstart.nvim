@@ -125,7 +125,7 @@ function M:get_completions(ctx, callback)
   end
   local cwd = prefix and working_directory(ctx.bufnr, row)
   if not cwd then return respond({}) end
-  M.get(cwd, vim.g.agent_notes_acp_command or { 'pi-acp' }, respond)
+  M.get(cwd, acp.command(), respond)
 end
 
 return M

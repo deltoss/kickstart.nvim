@@ -126,6 +126,7 @@ function M.new(opts)
   end
 
   local function done(err)
+    if closed then return end
     local ok, flush_err = pcall(flush)
     err = stream_error or (not ok and tostring(flush_err)) or err
     closed = true
@@ -135,8 +136,9 @@ function M.new(opts)
     local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
     local latest
     if api.nvim_buf_is_loaded(buf) then
-      local _, source, run_row = position()
-      if run_row then
+      local written, write_err = pcall(function()
+        local _, source, run_row = position()
+        assert(run_row, 'Response location changed; could not finalize the log')
         api.nvim_buf_set_lines(buf, run_row, run_row + 1, false, { log.stamp .. final_status })
         if err then
           local tail = api.nvim_buf_get_extmark_by_id(buf, marks, anchor, {})[1]
@@ -145,8 +147,12 @@ function M.new(opts)
           end
         end
         latest = doc.at(buf, source.head)
-      end
-      for _, mark in ipairs { entry, header, anchor } do api.nvim_buf_del_extmark(buf, marks, mark) end
+      end)
+      if not written then err, final_status = err or tostring(write_err), 'Stopped' end
+    end
+    -- Release anchors even if the note was modified or unloaded mid-turn.
+    if api.nvim_buf_is_valid(buf) then
+      for _, mark in ipairs { entry, header, anchor } do pcall(api.nvim_buf_del_extmark, buf, marks, mark) end
     end
     local saved, save_err = pcall(ui.save_diff, id, log.key, state.diffs())
     if not saved then opts.on_warning(save_err) end
@@ -162,7 +168,7 @@ function M.new(opts)
   local callbacks = {
     commands = function(commands) opts.on_commands(commands) end,
     text = function(delta)
-      if stream_error or type(delta) ~= 'string' or delta == '' then return end
+      if closed or stream_error or type(delta) ~= 'string' or delta == '' then return end
       table.insert(pending, delta)
       table.insert(response, delta)
       status 'Writing'
@@ -204,6 +210,7 @@ function M.new(opts)
   function state.run()
     local ok, abort = pcall(acp.run, request, callbacks)
     if not ok then return done(tostring(abort)) end
+    if closed then return end
     state.abort = function()
       state.token = nil
       ui.clear_questions(id)

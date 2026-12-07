@@ -35,10 +35,6 @@ local function current()
   return buf, sec, row
 end
 
-local function agent_command()
-  return vim.g.agent_notes_acp_command or { 'pi-acp' }
-end
-
 -- Active and queued turns use extmarks to track their source section.
 local function in_section(work, buf, sec)
   if not work or work.buf ~= buf or not work.mark then return false end
@@ -176,7 +172,7 @@ end
 start = function(buf, sec, item, root_buf, root, resume)
   local meta = root.meta
   local id = meta.id
-  local command = agent_command()
+  local command = acp.command()
   local function refresh_idea()
     refresh_later(buf)
     if root_buf ~= buf then refresh_later(root_buf) end
@@ -224,7 +220,7 @@ local function bind_directory(buf, sec, callback)
     if not current_sec then return end
     assert(not cwd:find('-->', 1, true) and not cwd:find('[\r\n]'), 'Invalid directory')
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
-    assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
+    assert(vim.fn.executable(acp.command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
     api.nvim_buf_set_lines(buf, current_sec.head + 1, current_sec.head + 1, false, { doc.meta_line(meta) })
     refresh_later(buf)
     callback(buf, assert(doc.find(buf, meta.id)))
@@ -321,7 +317,7 @@ end
 function M.import_session(session_id)
   local buf, sec = current()
   assert(not sec.meta and not doc.reference(sec) and not sec.log, 'Use a new idea without a session')
-  local command = agent_command()
+  local command = acp.command()
   assert(vim.fn.executable(command[1]) == 1, 'Install the ACP adapter')
   local selected_heading = track_unbound_heading(buf, sec)
   local items

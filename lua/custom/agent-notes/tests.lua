@@ -242,4 +242,45 @@ vim.g.agent_notes_acp_command = previous_command
 local cache_id = vim.fn.sha256(vim.fs.normalize(project) .. '\n' .. vim.json.encode(cmd))
 vim.fn.delete(vim.fs.joinpath(vim.fn.stdpath 'cache', 'agent-notes', 'commands', cache_id .. '.json'))
 api.nvim_buf_delete(skill_buf, { force = true })
+-- Exercise turn lifecycle without invoking an LLM or adapter.
+local turn = require 'custom.agent-notes.turn'
+local ui = require 'custom.agent-notes.ui'
+local turn_buf = api.nvim_create_buf(false, true)
+api.nvim_buf_set_lines(turn_buf, 0, -1, false, {
+  '## Active idea', doc.meta_line(meta), '', '@ai: Test', '', '## Neighbor', 'Keep me',
+})
+local turn_section = doc.at(turn_buf, 0)
+local finish_count, final_status = 0, nil
+local callbacks
+local real_save_diff = ui.save_diff
+ui.save_diff = function() end
+acp.run = function(_, handlers)
+  callbacks = handlers
+  return function() handlers.done('Cancelled') end
+end
+local namespace = api.nvim_create_namespace('agent-notes-test')
+local state = turn.new {
+  buf = turn_buf, section = turn_section, item = doc.prompts(turn_section)[1],
+  root_buf = turn_buf, root = turn_section, namespace = namespace, command = { vim.v.progpath },
+  on_change = function() end, on_commands = function() end, on_warning = error,
+  on_done = function(err, _, status)
+    assert(not err, err)
+    finish_count = finish_count + 1
+    final_status = status
+  end,
+}
+state.run()
+callbacks.text('Hello\nWorld')
+callbacks.done()
+callbacks.done()
+equal(1, finish_count)
+equal('Done', final_status)
+equal(nil, state.token)
+equal('Done', doc.status(doc.at(turn_buf, 0)))
+assert(table.concat(api.nvim_buf_get_lines(turn_buf, 0, -1, false), '\n'):find('> Hello\n> World', 1, true))
+equal(0, #api.nvim_buf_get_extmarks(turn_buf, namespace, 0, -1, {}))
+equal('Keep me', api.nvim_buf_get_lines(turn_buf, -2, -1, false)[1])
+api.nvim_buf_delete(turn_buf, { force = true })
+acp.run = real_run
+ui.save_diff = real_save_diff
 print('Agent Notes document smoke tests passed')

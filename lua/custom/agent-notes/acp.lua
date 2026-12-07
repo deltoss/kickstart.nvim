@@ -1,5 +1,9 @@
 local M = {}
 
+function M.command()
+  return vim.g.agent_notes_acp_command or { 'pi-acp' }
+end
+
 local function session_dir()
   return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
 end
