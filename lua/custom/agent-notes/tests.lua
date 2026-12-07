@@ -1,7 +1,7 @@
 -- Run from the config root: nvim --headless -u NONE -l lua/custom/agent-notes/tests.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 local root = 'lua/custom/agent-notes/'
-for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua' } do
+for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua', 'completion.lua' } do
   assert(loadfile(root .. file))
 end
 
@@ -156,4 +156,17 @@ api.nvim_buf_set_lines(yesterday, 2, 3, false, { '[[broken#Broken]]' })
 assert(not pcall(doc.resolve, today, doc.at(today, 0)))
 for _, b in ipairs(buffers) do api.nvim_buf_delete(b, { force = true }) end
 vim.fn.delete(directory, 'rf')
+local acp = require 'custom.agent-notes.acp'
+local completion = require 'custom.agent-notes.completion'
+equal('/skill:implement args\n\nInstructions', acp.prompt_text('/skill:implement args', 'Instructions'))
+equal('/skill:implement \n\nInstructions', acp.prompt_text('/skill:implement', 'Instructions'))
+equal('Instructions\n\nHello', acp.prompt_text('Hello', 'Instructions'))
+equal('/skill:impl', completion.prefix('@ai: /skill:impl'))
+equal('/skill:', completion.prefix('- @ai: /skill:'))
+equal(nil, completion.prefix('Some other /skill:'))
+equal(nil, completion.prefix('@ai: /skill:implement args'))
+local imported = vim.tbl_extend('force', meta, { imported = true })
+local _, imported_resume = doc.prompts(doc.sections({ '## Imported', doc.meta_line(imported), '@ai: Continue' })[1])
+equal(true, imported_resume)
+equal('[[yesterday#Idea]]', doc.link(vim.fs.joinpath(directory, 'today.md'), vim.fs.joinpath(directory, 'yesterday.md'), 'Idea'))
 print('Agent Notes document smoke tests passed')

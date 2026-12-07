@@ -1,11 +1,39 @@
 local M = {}
 
+local function session_dir()
+  return vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
+end
+
+function M.attach(session)
+  local dir = session_dir()
+  vim.fn.mkdir(dir, 'p', 448)
+  for name, kind in vim.fs.dir(dir) do
+    if kind == 'file' and vim.endswith(name, '.session') then
+      local ok, lines = pcall(vim.fn.readfile, vim.fs.joinpath(dir, name), '', 1)
+      assert(not ok or lines[1] ~= session, 'Session already belongs to an idea; use AgentNoteContinue')
+    end
+  end
+  local id = vim.fn.sha256('import:' .. session)
+  local path = vim.fs.joinpath(dir, id .. '.session')
+  assert(vim.fn.writefile({ session }, path) == 0, 'Could not save ACP session ID')
+  return id
+end
+
+function M.prompt_text(prompt, instruction, context)
+  local suffix = context and ('\n\nFollow up on this earlier exchange:\n' .. context) or ''
+  -- Pi must see /skill:name at the very start of the message.
+  if prompt:match('^/skill:[^%s]+') then
+    local name, args = prompt:match('^(/skill:[^%s]+)%s*(.*)$')
+    return name .. ' ' .. args .. '\n\n' .. instruction .. suffix
+  end
+  return instruction .. suffix .. '\n\n' .. prompt
+end
+
 -- ACP v1 over newline-delimited JSON-RPC. No Pi-specific SDK or tool API.
 function M.run(opts, callbacks)
-  local dir = vim.fs.joinpath(vim.fn.stdpath 'state', 'agent-notes', 'acp')
-  vim.fn.mkdir(dir, 'p', 448)
-  local path = vim.fs.joinpath(dir, opts.id .. '.session')
-  local session = vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
+  local path = opts.id and vim.fs.joinpath(session_dir(), opts.id .. '.session')
+  if path then vim.fn.mkdir(session_dir(), 'p', 448) end
+  local session = path and vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
   assert(not opts.resume or session, 'ACP history is missing for this heading')
 
   local job, closing, finished, aborting, result_error
@@ -64,7 +92,7 @@ function M.run(opts, callbacks)
       'Edit when requested; otherwise answer normally. Preserve pending prompts and other sections.',
       'Use ask_user for clarification. End with "Result: Pending: ..." only if further action is needed.',
     }, ' ')
-    local blocks = { { type = 'text', text = instruction .. '\n\n' .. opts.prompt } }
+    local blocks = { { type = 'text', text = M.prompt_text(opts.prompt, instruction, opts.context) } }
     request('session/prompt', { sessionId = session, prompt = blocks }, function(result)
       prompting = false
       if aborting or result.stopReason == 'cancelled' then
@@ -81,6 +109,35 @@ function M.run(opts, callbacks)
     assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
     local capabilities = result.agentCapabilities or {}
     local session_caps = capabilities.sessionCapabilities or {}
+    if opts.list then
+      assert(session_caps.list, 'This ACP agent does not support listing sessions')
+      local items, seen = {}, {}
+      local function list(cursor)
+        local params = cursor and { cursor = cursor } or vim.empty_dict()
+        request('session/list', params, function(result)
+          for _, item in ipairs(result.sessions or {}) do
+            if type(item.sessionId) == 'string' and type(item.cwd) == 'string' then
+              if not opts.session_id or item.sessionId == opts.session_id then
+                table.insert(items, item)
+              end
+            end
+          end
+          local next_cursor = result.nextCursor
+          if #items > 0 and opts.session_id then
+            callbacks.sessions(items)
+            finish()
+          elseif type(next_cursor) == 'string' and next_cursor ~= '' then
+            assert(not seen[next_cursor], 'Repeated ACP session list cursor')
+            seen[next_cursor] = true
+            list(next_cursor)
+          else
+            callbacks.sessions(items)
+            finish()
+          end
+        end, 60000)
+      end
+      return list()
+    end
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
 
     local function persist()
@@ -112,10 +169,13 @@ function M.run(opts, callbacks)
     end
     if message.method == 'session/update' then
       local params = message.params or {}
-      if not prompting or params.sessionId ~= session then
+      if params.sessionId ~= session then return end
+      local update = params.update or {}
+      if update.sessionUpdate == 'available_commands_update' then
+        if callbacks.commands then callbacks.commands(update.availableCommands or {}) end
         return
       end
-      local update = params.update or {}
+      if not prompting then return end
       if update.sessionUpdate == 'agent_message_chunk' then
         local content = update.content or {}
         if content.type == 'text' then
@@ -163,7 +223,7 @@ function M.run(opts, callbacks)
     cwd = opts.cwd,
     -- pi-acp inherits this environment but ignores ACP MCP descriptors.
     -- A small Pi extension registers the same server for this session.
-    env = { AGENT_NOTES_MCP = vim.json.encode(opts.mcp_servers[1]) },
+    env = { AGENT_NOTES_MCP = opts.mcp_servers and vim.json.encode(opts.mcp_servers[1]) or '' },
     on_stdout = function(_, data)
       pending = pending .. table.concat(data, '\n')
       while true do

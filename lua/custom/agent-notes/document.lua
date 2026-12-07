@@ -29,7 +29,8 @@ local function parse_meta(line)
   local ok, meta = pcall(vim.json.decode, line:sub(#M.prefix + 1, -5))
   if line:sub(-4) ~= ' -->' or not ok or type(meta) ~= 'table'
     or type(meta.id) ~= 'string' or #meta.id ~= 64 or not meta.id:match('^%x+$')
-    or type(meta.cwd) ~= 'string' or meta.backend ~= 'acp' then
+    or type(meta.cwd) ~= 'string' or meta.backend ~= 'acp'
+    or (meta.imported ~= nil and type(meta.imported) ~= 'boolean') then
     return nil, 'Invalid agent note metadata'
   end
   return meta
@@ -137,6 +138,17 @@ function M.resolve(buf, sec)
   end
 end
 
+-- The continuation picker uses the same relative wiki links as handwritten notes.
+function M.link(from, target, title)
+  local path = vim.fs.normalize(target)
+  local base = vim.fs.dirname(vim.fs.normalize(from))
+  assert(base and from ~= '', 'Save the current note first')
+  local relative = vim.fs.relpath(base, path)
+  assert(relative and relative ~= '' and not relative:find('[#|%[%]\r\n]'), 'Target must be in the current note directory')
+  assert(title ~= '' and not title:find('[#|%[%]\r\n]'), 'Heading cannot be used in an idea link')
+  return '[[' .. relative:gsub('%.md$', '') .. '#' .. title .. ']]'
+end
+
 local function prompt_text(line)
   return line:match('^@ai[:;]%s*(.*)$') or line:match('^%s*[-*+]%s+@ai[:;]%s*(.*)$')
 end
@@ -148,7 +160,7 @@ end
 function M.prompts(sec)
   local lines = sec.lines
   local result, i, fence = {}, sec.head + 2, nil
-  local resume = false
+  local resume = sec.meta and sec.meta.imported == true or false
   if sec.log then
     for j = sec.log + 2, sec.last do
       local status = log_entry(lines[j])

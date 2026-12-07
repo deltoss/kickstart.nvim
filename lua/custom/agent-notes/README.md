@@ -28,4 +28,8 @@ To continue an earlier daily note, put its heading link on the first nonblank li
 
 Links resolve relative to the current note and can chain across days. Replies stay in the current note; note-editing tools target the original idea. Keep referenced headings stable. Use `:wall` to save both notes after an edit.
 
+Use `:AgentNoteContinue` to select an earlier idea and insert the link automatically. Use `:AgentNoteImport [session-id]` in a new H2 to attach a native Pi session without copying history.
+
+Invoke skills with `@ai: /skill:name`. Blink completion uses skill commands advertised during turns in the selected working directory; no background agent is started.
+
 Save the note normally. Agent sessions are stored separately from Markdown; syncing the note does not sync its session.

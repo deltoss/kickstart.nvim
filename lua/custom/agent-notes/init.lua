@@ -6,6 +6,7 @@ local marks = api.nvim_create_namespace 'agent-notes'
 local decorations = api.nvim_create_namespace 'agent-notes-display'
 local active, queued, refreshing = {}, {}, {}
 local acp = require 'custom.agent-notes.acp'
+local completion = require 'custom.agent-notes.completion'
 
 local function warn(message)
   vim.notify('Agent notes: ' .. tostring(message), vim.log.levels.WARN)
@@ -322,6 +323,7 @@ start = function(buf, sec, item, root_buf, root, resume)
   end
 
   local callbacks = {
+    commands = function(commands) completion.cache(meta.cwd, command, commands) end,
     text = function(delta)
       if stream_error or type(delta) ~= 'string' or delta == '' then return end
       table.insert(pending, delta)
@@ -356,10 +358,8 @@ start = function(buf, sec, item, root_buf, root, resume)
     end,
     done = done,
   }
-  local prompt = item.text
-  if item.context then prompt = 'Follow up on this earlier exchange:\n' .. item.context .. '\n\n' .. prompt end
   local opts = {
-    id = id, cwd = meta.cwd, prompt = prompt, resume = resume, command = command,
+    id = id, cwd = meta.cwd, prompt = item.text, context = item.context, resume = resume, command = command,
     mcp_servers = {
       { name = 'agent-notes', command = vim.v.progpath, args = { '-l', bridge, address, state.token }, env = {} },
     },
@@ -481,6 +481,108 @@ function M.history(pending_only)
   end)
 end
 
+function M.import_session(session_id)
+  local buf, sec = current()
+  assert(not sec.meta and not doc.reference(sec) and not sec.log, 'Use a new idea without a session')
+  local command = agent_command()
+  assert(vim.fn.executable(command[1]) == 1, 'Install the ACP adapter')
+  local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
+    end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
+  })
+  local items
+  local function attach(item)
+    if not api.nvim_buf_is_loaded(buf) then return end
+    local pos = api.nvim_buf_get_extmark_by_id(buf, marks, mark, { details = true })
+    api.nvim_buf_del_extmark(buf, marks, mark)
+    if not item then return end
+    assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing a session')
+    local target = doc.at(buf, pos[1])
+    assert(target and target.head == pos[1] and not target.meta and not target.meta_error
+      and not doc.reference(target) and not target.log, 'Heading changed')
+    assert(vim.fn.isdirectory(item.cwd) == 1 and not item.cwd:find('-->', 1, true)
+      and not item.cwd:find('[\r\n]'), 'Session working directory is invalid')
+    local id = acp.attach(item.sessionId)
+    local meta = { backend = 'acp', id = id, cwd = item.cwd, imported = true }
+    api.nvim_buf_set_lines(buf, target.head + 1, target.head + 1, false, { doc.meta_line(meta) })
+    refresh_later(buf)
+    vim.notify 'Pi session attached; submit a prompt to continue'
+  end
+  local function done(err)
+    if err or not items or #items == 0 then
+      guarded(attach)(nil)
+      return warn(err or 'No matching Pi sessions')
+    end
+    if session_id then return guarded(attach)(items[1]) end
+    vim.ui.select(items, {
+      prompt = 'Import Pi session',
+      format_item = function(item)
+        return ('%s | %s | %s'):format(type(item.title) == 'string' and item.title or item.sessionId,
+          vim.fn.fnamemodify(item.cwd, ':~'), item.sessionId)
+      end,
+    }, guarded(attach))
+  end
+  local ok, err = pcall(acp.run, { command = command, cwd = vim.fn.getcwd(), list = true, session_id = session_id }, {
+    sessions = function(result) items = result end,
+    done = done,
+  })
+  if not ok then
+    guarded(attach)(nil)
+    warn(err)
+  end
+end
+
+function M.continue_idea()
+  local buf = api.nvim_get_current_buf()
+  local path = api.nvim_buf_get_name(buf)
+  assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable and path ~= '', 'Open a saved Markdown note')
+  ui.history(buf, false, function(items)
+    local choices = {}
+    for _, item in ipairs(items) do
+      if item.path ~= path and pcall(doc.link, path, item.path, item.title) then
+        table.insert(choices, item)
+      end
+    end
+    if #choices == 0 then return vim.notify 'No earlier ideas to continue' end
+    vim.ui.select(choices, {
+      prompt = 'Continue an idea',
+      format_item = function(item)
+        return ('%s | %s | %s'):format(item.title, vim.fs.basename(item.path), item.status)
+      end,
+    }, guarded(function(item)
+      if not item then return end
+      assert(api.nvim_buf_is_loaded(buf) and vim.bo[buf].modifiable and api.nvim_buf_get_name(buf) == path,
+        'Current note changed')
+      local link = doc.link(path, item.path, item.title)
+      local target = vim.fn.bufadd(item.path)
+      assert(api.nvim_buf_is_loaded(target) or vim.fn.filereadable(item.path) == 1, 'Referenced note is missing')
+      vim.fn.bufload(target)
+      local source
+      for _, candidate in ipairs(doc.sections(api.nvim_buf_get_lines(target, 0, -1, false))) do
+        if candidate.title == item.title then
+          assert(not source, 'Ambiguous idea heading')
+          source = candidate
+        end
+      end
+      local _, root = doc.resolve(target, assert(source, 'Idea no longer exists'))
+      local titles = {}
+      for _, section in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
+        titles[section.title] = true
+      end
+      local title, n = item.title, 1
+      while titles[title] do
+        n = n + 1
+        title = item.title .. ' ' .. n
+      end
+      local row = api.nvim_buf_line_count(buf)
+      api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', link, '', '@ai: ', '' })
+      api.nvim_set_current_buf(buf)
+      api.nvim_win_set_cursor(0, { row + 6, 0 })
+      pcall(vim.cmd, 'normal! zv')
+      vim.cmd 'startinsert!'
+    end))
+  end)
+end
+
 function M.new_section()
   local buf = api.nvim_get_current_buf()
   assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable, 'Open an editable Markdown note')
@@ -510,10 +612,14 @@ function M.setup()
     { 'History', 'ah', function() M.history(false) end, 'Browse ideas' },
     { 'Pending', 'ap', function() M.history(true) end, 'Browse pending ideas' },
     { 'New', 'an', M.new_section, 'New idea' },
+    { 'Continue', 'ac', M.continue_idea, 'Continue an earlier idea' },
   }
   for _, cmd in ipairs(commands) do
     api.nvim_create_user_command('AgentNote' .. cmd[1], guarded(cmd[3]), { desc = cmd[4] })
   end
+  api.nvim_create_user_command('AgentNoteImport', guarded(function(args)
+    M.import_session(args.args ~= '' and args.args or nil)
+  end), { nargs = '?', desc = 'Import an existing ACP session' })
   local question_key = (vim.g.maplocalleader or '\\') .. 'aq'
   if vim.fn.maparg(question_key, 'n') == '' then
     vim.keymap.set('n', '<localleader>aq', ui.answer, { desc = 'Answer pending agent question' })
