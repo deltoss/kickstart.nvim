@@ -75,8 +75,14 @@ return { -- Autocompletion
     },
 
     sources = {
-      default = { 'lazydev', 'lsp', 'easy-dotnet', 'path', 'snippets' },
+      default = { 'lazydev', 'lsp', 'easy-dotnet', 'path', 'snippets', 'agent_notes' },
       providers = {
+        agent_notes = {
+          name = 'Agent Notes',
+          module = 'custom.agent-notes.completion',
+          score_offset = 100,
+          async = true,
+        },
         lazydev = { module = 'lazydev.integrations.blink', score_offset = 100 },
         ['easy-dotnet'] = {
           name = 'easy-dotnet',
