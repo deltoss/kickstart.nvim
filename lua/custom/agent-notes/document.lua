@@ -88,6 +88,55 @@ function M.find(buf, id)
   return found
 end
 
+-- A standalone heading link as the first nonblank line continues an idea.
+-- Session metadata always takes precedence in the original section.
+function M.reference(sec)
+  if sec.meta or sec.meta_error then return end
+  for i = sec.head + 2, sec.last do
+    local line = vim.trim(sec.lines[i])
+    if line ~= '' then
+      local target = line:match('^%[%[(.-)%]%]$')
+      target = target and target:match('^[^|]+')
+      return target and target:find('#', 1, true) and target or nil
+    end
+  end
+end
+
+-- Follow links on demand, using live buffers when available. Daily notes are
+-- siblings; explicit relative paths also work without searching the vault.
+function M.resolve(buf, sec)
+  local seen = {}
+  while true do
+    local key = buf .. ':' .. sec.head
+    assert(not seen[key], 'Circular idea reference')
+    seen[key] = true
+    assert(not sec.meta_error, sec.meta_error)
+    if sec.meta then
+      assert(M.find(buf, sec.meta.id), 'Duplicate session metadata')
+      return buf, sec
+    end
+
+    local ref = assert(M.reference(sec), 'Referenced idea has no agent session')
+    local file, heading = ref:match('^([^#]+)#(.+)$')
+    assert(file and heading and vim.trim(file) ~= '' and vim.trim(heading) ~= '', 'Invalid idea reference: ' .. ref)
+    local name = api.nvim_buf_get_name(buf)
+    assert(name ~= '', 'Save the note before following an idea reference')
+    if not vim.endswith(file, '.md') then file = file .. '.md' end
+    local path = vim.fs.normalize(vim.fs.joinpath(vim.fs.dirname(name), file))
+    buf = vim.fn.bufadd(path)
+    assert(api.nvim_buf_is_loaded(buf) or vim.fn.filereadable(path) == 1, 'Referenced note not found: ' .. path)
+    vim.fn.bufload(buf)
+    local match
+    for _, candidate in ipairs(M.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
+      if candidate.title == heading then
+        assert(not match, 'Ambiguous idea heading: ' .. ref)
+        match = candidate
+      end
+    end
+    sec = assert(match, 'Referenced heading not found: ' .. ref)
+  end
+end
+
 local function prompt_text(line)
   return line:match('^@ai[:;]%s*(.*)$') or line:match('^%s*[-*+]%s+@ai[:;]%s*(.*)$')
 end
@@ -155,7 +204,7 @@ function M.status(sec)
       end
     end
   end
-  return sec.meta and 'Idle' or ''
+  return sec.meta and 'Idle' or M.reference(sec) and 'Linked' or ''
 end
 
 function M.is_pending(sec)
@@ -254,14 +303,20 @@ local function quote(text)
   end, vim.split(text, '\n', { plain = true }))
 end
 
+local function entry_key(buf, sec, stamp)
+  -- Linked days can each have an entry with the same timestamp.
+  local prefix = M.reference(sec) and api.nvim_buf_get_name(buf) .. '\n' or ''
+  return vim.fn.sha256(prefix .. stamp)
+end
+
 -- Move the explicitly submitted prompt into a newest-first, foldable log.
 -- Keep the prompt in the log even if the agent fails, so nothing is lost.
 function M.begin_turn(buf, sec, item)
   api.nvim_buf_set_lines(buf, item.first, item.last, false, {})
-  sec = assert(M.find(buf, sec.meta.id), 'Agent section changed')
+  sec = assert(M.at(buf, sec.head), 'Agent section changed')
   if not sec.log then
     api.nvim_buf_set_lines(buf, sec.last, sec.last, false, { '', M.log_heading, '' })
-    sec = assert(M.find(buf, sec.meta.id))
+    sec = assert(M.at(buf, sec.head))
   end
   local timestamp = os.date('%Y-%m-%d %H:%M:%S')
   local stamp = '#### ' .. timestamp .. ' | '
@@ -276,16 +331,16 @@ function M.begin_turn(buf, sec, item)
   vim.list_extend(lines, { '', '> **AI**', '> ', '' })
   local at = sec.log + 1
   api.nvim_buf_set_lines(buf, at, at, false, lines)
-  return { entry = at + 1, header = at + #lines - 3, tail = at + #lines - 2, stamp = stamp, key = vim.fn.sha256(stamp) }
+  return { entry = at + 1, header = at + #lines - 3, tail = at + #lines - 2, stamp = stamp, key = entry_key(buf, sec, stamp) }
 end
 
-function M.entry_at(sec, row)
+function M.entry_at(sec, row, buf)
   if not sec.log then return end
   local first, selected
   for i = sec.log + 2, sec.last do
     local stamp = sec.lines[i]:match('^(#### .- | ).+$')
     if stamp then
-      local entry = { row = i - 1, key = vim.fn.sha256(stamp) }
+      local entry = { row = i - 1, key = entry_key(buf, sec, stamp) }
       first = first or entry
       if row >= entry.row then selected = entry end
     end

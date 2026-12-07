@@ -265,9 +265,11 @@ function M.history(buf, pending_only, callback)
       end)
       if ok then
         for _, sec in ipairs(doc.sections(lines)) do
-          if sec.meta and (not pending_only or doc.is_pending(sec)) then
-            table.insert(items, { path = path, id = sec.meta.id, row = sec.head, title = sec.title,
-              cwd = sec.meta.cwd, status = doc.is_pending(sec) and 'Pending' or doc.status(sec) })
+          local ref = doc.reference(sec)
+          if (sec.meta or ref) and (not pending_only or doc.is_pending(sec)) then
+            table.insert(items, { path = path, id = sec.meta and sec.meta.id, row = sec.head, title = sec.title,
+              cwd = sec.meta and sec.meta.cwd, ref = ref, status = doc.is_pending(sec) and 'Pending' or doc.status(sec) })
+
           end
         end
       end
@@ -278,7 +280,7 @@ function M.history(buf, pending_only, callback)
     callback(items)
   end
   if vim.fn.executable 'rg' == 1 then
-    vim.system({ 'rg', '-l', '--null', '--fixed-strings', '--glob', '*.md', '--', doc.prefix, root },
+    vim.system({ 'rg', '-l', '--null', '--fixed-strings', '--glob', '*.md', '-e', doc.prefix, '-e', '[[', '--', root },
       { text = false }, vim.schedule_wrap(function(result)
         collect(result.code == 0 and vim.split(result.stdout or '', '\0', { plain = true, trimempty = true }) or {})
       end))

@@ -37,19 +37,33 @@ local function agent_command()
   return vim.g.agent_notes_acp_command or { 'pi-acp' }
 end
 
+-- Active and queued turns use extmarks to track their source section.
+local function in_section(work, buf, sec)
+  if not work or work.buf ~= buf or not work.mark then return false end
+  local pos = api.nvim_buf_get_extmark_by_id(buf, marks, work.mark, {})
+  return #pos > 0 and pos[1] >= sec.head and pos[1] < sec.last
+end
+
+local function work_in_section(items, buf, sec)
+  for _, work in pairs(items) do
+    if in_section(work, buf, sec) then return work end
+  end
+end
+
 local function refresh(buf)
   if not api.nvim_buf_is_loaded(buf) or vim.bo[buf].filetype ~= 'markdown' then return end
   api.nvim_buf_clear_namespace(buf, decorations, 0, -1)
   local found
   for _, sec in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
-    if sec.meta then
-      found = true
-      local id = sec.meta.id
-      local state = active[id]
+    local ref = doc.reference(sec)
+    if sec.meta or ref then
+      local id = sec.meta and sec.meta.id
+      local state = id and active[id] or work_in_section(active, buf, sec)
+      local waiting = id and queued[id] or work_in_section(queued, buf, sec)
       local status = doc.status(sec)
       if state then
         status = state.status
-      elseif queued[id] then
+      elseif waiting then
         status = 'Queued'
       elseif doc.is_pending(sec) then
         status = 'Pending'
@@ -57,10 +71,11 @@ local function refresh(buf)
       local hl = state and 'DiagnosticInfo' or status == 'Done' and 'DiagnosticOk'
         or (status == 'Pending' or status == 'Stopped' or status == 'Interrupted') and 'DiagnosticWarn' or 'Comment'
       api.nvim_buf_set_extmark(buf, decorations, sec.head, 0, {
-        virt_text = { { ' [' .. status .. '] ', hl }, { vim.fn.fnamemodify(sec.meta.cwd, ':~'), 'Comment' } },
+        virt_text = { { ' [' .. status .. '] ', hl }, { ref and 'Linked idea' or vim.fn.fnamemodify(sec.meta.cwd, ':~'), 'Comment' } },
         virt_text_pos = 'eol',
       })
-      if vim.g.agent_notes_conceal_metadata ~= false then
+      if sec.meta then found = true end
+      if sec.meta and vim.g.agent_notes_conceal_metadata ~= false then
         api.nvim_buf_set_extmark(buf, decorations, sec.head + 1, 0, {
           end_row = sec.head + 2, end_col = 0, conceal_lines = '', priority = 200,
         })
@@ -101,11 +116,29 @@ function M.note_tool(token, name, args)
 end
 
 local start
-local function dispatch(buf, id)
-  local sec = doc.find(buf, id)
-  if not sec or active[id] or not vim.bo[buf].modifiable then return end
+local function dispatch(buf, sec)
   local prompts, resume = doc.prompts(sec)
-  if prompts[1] then start(buf, sec, prompts[1], resume) end
+  if not prompts[1] then return end
+  local root_buf, root = doc.resolve(buf, sec)
+  local id = root.meta.id
+  if active[id] or queued[id] then
+    local work = active[id] or queued[id]
+    if in_section(work, buf, sec) then
+      vim.notify 'Agent is running or queued; pending prompts will follow automatically'
+    else
+      vim.notify 'This idea is running in another section; submit here when it finishes'
+    end
+    return
+  end
+  start(buf, sec, prompts[1], root_buf, root, resume or doc.reference(sec) ~= nil)
+end
+
+local function clear_queue(id)
+  local work = queued[id]
+  queued[id] = nil
+  if work and api.nvim_buf_is_valid(work.buf) then
+    api.nvim_buf_del_extmark(work.buf, marks, work.mark)
+  end
 end
 
 local function drain_queue()
@@ -113,31 +146,37 @@ local function drain_queue()
     or api.nvim_win_get_config(api.nvim_get_current_win()).relative ~= '' then
     return
   end
-  for id, buf in pairs(queued) do
-    queued[id] = nil
-    if api.nvim_buf_is_loaded(buf) then
-      guarded(dispatch)(buf, id)
+  for id, work in pairs(queued) do
+    local buf = work.buf
+    local pos = api.nvim_buf_is_loaded(buf) and api.nvim_buf_get_extmark_by_id(buf, marks, work.mark, { details = true }) or {}
+    clear_queue(id)
+    if #pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable then
+      guarded(function()
+        local sec = doc.at(buf, pos[1])
+        assert(sec and sec.head == pos[1] and doc.reference(sec) == work.ref, 'Queued idea changed')
+        local _, root = doc.resolve(buf, sec)
+        assert(root.meta.id == id, 'Queued idea session changed')
+        dispatch(buf, sec)
+      end)()
       refresh_later(buf)
     end
   end
 end
 
-local function continue_queue(buf, id)
-  local sec = doc.find(buf, id)
+local function continue_queue(buf, sec, id)
   if not sec or #doc.prompts(sec) == 0 then return end
-  queued[id] = buf
+  local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
+    end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
+  })
+  queued[id] = { buf = buf, mark = mark, ref = doc.reference(sec) }
   vim.schedule(drain_queue)
 end
 
-start = function(buf, sec, item, resume)
-  local meta = sec.meta
-  assert(meta and doc.find(buf, meta.id), 'Missing or duplicate session metadata')
+start = function(buf, sec, item, root_buf, root, resume)
+  local meta = root.meta
   local id = meta.id
-  if active[id] then
-    vim.notify 'Agent is running; pending prompts will follow automatically'
-    return
-  end
-  queued[id] = nil
+  local ref = doc.reference(sec)
+  assert(vim.bo[buf].modifiable and vim.bo[root_buf].modifiable, 'Idea notes must be editable')
   assert(vim.fn.isdirectory(meta.cwd) == 1, 'Working directory does not exist: ' .. meta.cwd)
   local command = agent_command()
   assert(type(command) == 'table' and type(command[1]) == 'string' and vim.fn.executable(command[1]) == 1,
@@ -158,7 +197,7 @@ start = function(buf, sec, item, resume)
   })
   local anchor = api.nvim_buf_set_extmark(buf, marks, log.tail, 2, { right_gravity = true, undo_restore = false })
   local state = {
-    buf = buf, status = 'Running', changes = {}, answers = {}, tool_diffs = {}, run_key = log.key,
+    buf = buf, root_buf = root_buf, mark = entry, status = 'Running', changes = {}, answers = {}, tool_diffs = {}, run_key = log.key,
   }
   active[id] = state
   local expected_tail = '> '
@@ -170,8 +209,10 @@ start = function(buf, sec, item, resume)
     local pos = api.nvim_buf_get_extmark_by_id(buf, marks, anchor, {})
     local head = api.nvim_buf_get_extmark_by_id(buf, marks, header, { details = true })
     local run = api.nvim_buf_get_extmark_by_id(buf, marks, entry, { details = true })
-    local section = doc.find(buf, id)
-    if not section or not section.log or #pos == 0 or #head == 0 or #run == 0 or head[3].invalid or run[3].invalid
+    local section = #run > 0 and doc.at(buf, run[1])
+    if not section or not section.log or doc.reference(section) ~= ref
+      or (not ref and (not section.meta or section.meta.id ~= id))
+      or #pos == 0 or #head == 0 or #run == 0 or head[3].invalid or run[3].invalid
       or run[1] <= section.log or run[1] >= head[1] or pos[1] <= head[1] or pos[1] >= section.last
       or line_at(buf, run[1]) ~= log.stamp .. 'Running' or line_at(buf, head[1]) ~= '> **AI**'
       or line_at(buf, pos[1]) ~= expected_tail or pos[2] ~= #expected_tail then
@@ -185,6 +226,7 @@ start = function(buf, sec, item, resume)
     if state.status ~= label then
       state.status = label
       refresh_later(buf)
+      if root_buf ~= buf then refresh_later(root_buf) end
     end
   end
 
@@ -195,8 +237,8 @@ start = function(buf, sec, item, resume)
 
   state.token = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime()))
   state.note_tool = function(name, args)
-    local _, section = position()
-    assert(section, 'The active section changed or was closed')
+    assert(position(), 'The active section changed or was closed')
+    local section = assert(doc.find(root_buf, id), 'The original idea changed or was closed')
     if name == 'read_section' then
       return doc.read(section)
     elseif name == 'ask_user' then
@@ -223,9 +265,10 @@ start = function(buf, sec, item, resume)
       return { answer = answer }
     end
 
-    local label, before, after = doc.edit(buf, section, name, args)
+    assert(not ref or name ~= 'rename_section', 'Rename the original heading manually and update its links')
+    local label, before, after = doc.edit(root_buf, section, name, args)
     record_diff(label, before, after)
-    refresh_later(buf)
+    refresh_later(root_buf)
     return { ok = true }
   end
 
@@ -250,8 +293,9 @@ start = function(buf, sec, item, resume)
     active[id] = nil
     local result = table.concat(response)
     local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
+    local latest
     if api.nvim_buf_is_loaded(buf) then
-      local _, _, run_row = position()
+      local _, source, run_row = position()
       if run_row then
         api.nvim_buf_set_lines(buf, run_row, run_row + 1, false, { log.stamp .. final_status })
         if err then
@@ -260,20 +304,21 @@ start = function(buf, sec, item, resume)
             api.nvim_buf_set_lines(buf, tail + 1, tail + 1, false, { '> Stopped: ' .. tostring(err):gsub('[\r\n]+', ' ') })
           end
         end
+        latest = doc.at(buf, source.head)
       end
       for _, mark in ipairs { entry, header, anchor } do api.nvim_buf_del_extmark(buf, marks, mark) end
       refresh_later(buf)
     end
+    if root_buf ~= buf then refresh_later(root_buf) end
     for _, diff in pairs(state.tool_diffs) do table.insert(state.changes, diff) end
     local saved, save_err = pcall(ui.save_diff, id, log.key, state.changes)
     if not saved then warn(save_err) end
     if err then
       warn(err)
     else
-      local latest = doc.find(buf, id)
       local title = latest and latest.title or sec.title
       vim.notify('Agent notes: ' .. title .. ' ' .. final_status:lower())
-      continue_queue(buf, id)
+      continue_queue(buf, latest, id)
     end
   end
 
@@ -328,6 +373,7 @@ start = function(buf, sec, item, resume)
       abort()
     end
     refresh_later(buf)
+    if root_buf ~= buf then refresh_later(root_buf) end
   else
     done(tostring(abort))
   end
@@ -335,14 +381,9 @@ end
 
 function M.send()
   local buf, sec = current()
-  if sec.meta and active[sec.meta.id] then
-    vim.notify 'Agent is running; pending prompts will follow automatically'
-    return
-  end
-  local prompts, resume = doc.prompts(sec)
-  assert(prompts[1], 'Write an @ai: prompt first (_ar)')
-  if sec.meta then
-    return start(buf, sec, prompts[1], resume)
+  assert(doc.prompts(sec)[1], 'Write an @ai: prompt first (_ar)')
+  if sec.meta or doc.reference(sec) then
+    return dispatch(buf, sec)
   end
 
   local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
@@ -355,12 +396,13 @@ function M.send()
     if not cwd then return end
     assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing a folder')
     local current_sec = doc.at(buf, pos[1])
-    assert(current_sec and current_sec.head == pos[1] and not current_sec.meta and not current_sec.meta_error, 'Heading changed')
+    assert(current_sec and current_sec.head == pos[1] and not current_sec.meta and not current_sec.meta_error
+      and not doc.reference(current_sec), 'Heading changed')
     assert(not cwd:find('-->', 1, true) and not cwd:find('[\r\n]'), 'Invalid directory')
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
     assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
     api.nvim_buf_set_lines(buf, current_sec.head + 1, current_sec.head + 1, false, { doc.meta_line(meta) })
-    dispatch(buf, meta.id)
+    dispatch(buf, assert(doc.find(buf, meta.id)))
   end))
 end
 
@@ -375,27 +417,31 @@ end
 
 function M.abort()
   local buf, sec = current()
-  local id = sec.meta and sec.meta.id
-  assert(id and (active[id] or queued[id]), 'No running or queued turn here')
-  queued[id] = nil
+  local root_buf, root = doc.resolve(buf, sec)
+  local id = root.meta.id
+  assert(active[id] or queued[id], 'No running or queued turn here')
+  local work = active[id] or queued[id]
+  clear_queue(id)
   if active[id] and active[id].abort then
     active[id].abort()
   end
-  refresh_later(buf)
+  refresh_later(work.buf)
+  refresh_later(root_buf)
 end
 
 function M.changes()
-  local _, sec, row = current()
-  assert(sec.meta, 'No agent session here')
-  local run = doc.entry_at(sec, row)
+  local buf, sec, row = current()
+  local _, root = doc.resolve(buf, sec)
+  local id = root.meta.id
+  local run = doc.entry_at(sec, row, buf)
   assert(run, 'No conversation entry here')
-  local state = active[sec.meta.id]
+  local state = active[id]
   local changes
   if state and state.run_key == run.key then
     changes = vim.list_extend({}, state.changes)
     for _, value in pairs(state.tool_diffs) do table.insert(changes, value) end
   else
-    local diff = ui.read_diff(sec.meta.id, run.key)
+    local diff = ui.read_diff(id, run.key)
     assert(diff ~= '', 'No changes recorded for this turn')
     return ui.float('Agent changes', diff, 'diff')
   end
@@ -411,13 +457,14 @@ function M.history(pending_only)
     vim.ui.select(items, {
       prompt = pending_only and 'Pending ideas' or 'Agent note history',
       format_item = function(item)
-        return ('%s  |  %s  |  %s  |  %s'):format(item.title, vim.fs.basename(item.path), item.status, vim.fn.fnamemodify(item.cwd, ':~'))
+        return ('%s  |  %s  |  %s  |  %s'):format(item.title, vim.fs.basename(item.path), item.status, item.cwd and vim.fn.fnamemodify(item.cwd, ':~') or item.ref)
       end,
     }, guarded(function(item)
       if not item then return end
       local target = vim.fn.bufadd(item.path)
       vim.fn.bufload(target)
-      local sec = assert(doc.find(target, item.id), 'Idea moved or no longer exists')
+      local sec = item.id and doc.find(target, item.id) or doc.at(target, item.row)
+      assert(sec and sec.title == item.title and (item.id or doc.reference(sec) == item.ref), 'Idea moved or no longer exists')
       api.nvim_set_current_buf(target)
       api.nvim_win_set_cursor(0, { sec.head + 1, 0 })
       pcall(vim.cmd, 'normal! zv')
@@ -495,9 +542,11 @@ function M.setup()
   api.nvim_create_autocmd('BufUnload', {
     group = group,
     callback = function(event)
-      for id, buf in pairs(queued) do if buf == event.buf then queued[id] = nil end end
+      for id, work in pairs(queued) do
+        if work.buf == event.buf then clear_queue(id) end
+      end
       for _, state in pairs(active) do
-        if state.buf == event.buf and state.abort then state.abort() end
+        if (state.buf == event.buf or state.root_buf == event.buf) and state.abort then state.abort() end
       end
     end,
   })

@@ -94,4 +94,51 @@ assert(doc.read(sec).text:find('New task', 1, true))
 assert(not doc.read(sec).text:find('Updated task', 1, true))
 equal('Never change this', api.nvim_buf_get_lines(buf, -2, -1, false)[1])
 api.nvim_buf_delete(buf, { force = true })
+-- Linked daily notes resolve recursively, without copying session metadata.
+local directory = vim.fn.tempname()
+vim.fn.mkdir(directory, 'p')
+local buffers = {}
+local function note(name, content)
+  local path = vim.fs.joinpath(directory, name .. '.md')
+  local b = vim.fn.bufadd(path)
+  vim.fn.bufload(b)
+  api.nvim_buf_set_lines(b, 0, -1, false, content)
+  buffers[#buffers + 1] = b
+  return b
+end
+local original = note('2026-12-05-Saturday', {
+  '## First idea', doc.meta_line(meta), '', 'Canonical text', '', '## Other idea', 'Keep me',
+})
+local yesterday = note('2026-12-06-Sunday', {
+  '## Continued', '', '[[2026-12-05-Saturday#First idea]]', '', '@ai: Earlier follow-up', '',
+})
+local today = note('2026-12-07-Monday', {
+  '## Continued again', '', '[[2026-12-06-Sunday#Continued|Yesterday]]', '', '@ai: Today', '',
+})
+local linked = assert(doc.at(today, 0))
+local root_buf, root_sec = doc.resolve(today, linked)
+equal(original, root_buf)
+equal(id, root_sec.meta.id)
+equal(nil, linked.meta)
+local linked_log = doc.begin_turn(today, linked, doc.prompts(linked)[1])
+linked = assert(doc.at(today, 0))
+equal('2026-12-06-Sunday#Continued', doc.reference(linked))
+equal(linked_log.key, doc.entry_at(linked, linked_log.tail, today).key)
+equal('Canonical text', api.nvim_buf_get_lines(original, 3, 4, false)[1])
+equal(nil, linked.meta)
+equal(0, #doc.prompts(linked))
+
+-- Reject missing notes, missing headings, ambiguous headings and cycles.
+local broken = note('broken', { '## Broken', '[[missing#Idea]]' })
+assert(not pcall(doc.resolve, broken, doc.at(broken, 0)))
+api.nvim_buf_set_lines(broken, 1, -1, false, { '[[2026-12-05-Saturday#Missing]]' })
+assert(not pcall(doc.resolve, broken, doc.at(broken, 0)))
+api.nvim_buf_set_lines(broken, 1, -1, false, { '[[2026-12-05-Saturday#First idea]]' })
+api.nvim_buf_set_lines(original, -1, -1, false, { '## First idea' })
+assert(not pcall(doc.resolve, broken, doc.at(broken, 0)))
+api.nvim_buf_set_lines(broken, 1, -1, false, { '[[2026-12-07-Monday#Continued again]]' })
+api.nvim_buf_set_lines(yesterday, 2, 3, false, { '[[broken#Broken]]' })
+assert(not pcall(doc.resolve, today, doc.at(today, 0)))
+for _, b in ipairs(buffers) do api.nvim_buf_delete(b, { force = true }) end
+vim.fn.delete(directory, 'rf')
 print('Agent Notes document smoke tests passed')
