@@ -378,13 +378,7 @@ start = function(buf, sec, item, root_buf, root, resume)
   end
 end
 
-function M.send()
-  local buf, sec = current()
-  assert(doc.prompts(sec)[1], 'Write an @ai: prompt first (_ar)')
-  if sec.meta or doc.reference(sec) then
-    return dispatch(buf, sec)
-  end
-
+local function bind_directory(buf, sec, callback)
   local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
     end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
   })
@@ -401,8 +395,24 @@ function M.send()
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
     assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
     api.nvim_buf_set_lines(buf, current_sec.head + 1, current_sec.head + 1, false, { doc.meta_line(meta) })
-    dispatch(buf, assert(doc.find(buf, meta.id)))
+    refresh_later(buf)
+    callback(buf, assert(doc.find(buf, meta.id)))
   end))
+end
+
+function M.send()
+  local buf, sec = current()
+  assert(doc.prompts(sec)[1], 'Write an @ai: prompt first (_ar)')
+  if sec.meta or doc.reference(sec) then
+    return dispatch(buf, sec)
+  end
+  bind_directory(buf, sec, dispatch)
+end
+
+function M.directory()
+  local buf, sec = current()
+  assert(not sec.meta and not doc.reference(sec), 'This idea already has a working directory')
+  bind_directory(buf, sec, function() vim.notify 'Idea working directory selected' end)
 end
 
 function M.reply()
@@ -601,7 +611,12 @@ function M.new_section()
   api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', '@ai: ', '' })
   api.nvim_win_set_cursor(0, { row + 4, 0 })
   pcall(vim.cmd, 'normal! zv')
-  vim.cmd 'startinsert!'
+  bind_directory(buf, assert(doc.at(buf, row + 1)), function(target, sec)
+    if api.nvim_get_current_buf() ~= target then return end
+    api.nvim_win_set_cursor(0, { sec.head + 4, 0 })
+    pcall(vim.cmd, 'normal! zv')
+    vim.cmd 'startinsert!'
+  end)
 end
 
 function M.setup()
@@ -619,6 +634,7 @@ function M.setup()
   for _, cmd in ipairs(commands) do
     api.nvim_create_user_command('AgentNote' .. cmd[1], guarded(cmd[3]), { desc = cmd[4] })
   end
+  api.nvim_create_user_command('AgentNoteDirectory', guarded(M.directory), { desc = 'Select an idea working directory' })
   api.nvim_create_user_command('AgentNoteImport', guarded(function(args)
     M.import_session(args.args ~= '' and args.args or nil)
   end), { nargs = '?', desc = 'Import an existing ACP session' })

@@ -81,6 +81,7 @@ return { -- Autocompletion
           name = 'Agent Notes',
           module = 'custom.agent-notes.completion',
           score_offset = 100,
+          async = true,
         },
         lazydev = { module = 'lazydev.integrations.blink', score_offset = 100 },
         ['easy-dotnet'] = {

@@ -27,6 +27,8 @@ function M.prompt_text(prompt, instruction, context)
     local name, args = prompt:match('^(/skill:[^%s]+)%s*(.*)$')
     return name .. ' ' .. args .. '\n\n' .. instruction .. suffix
   end
+  -- Other ACP slash commands may require exact arguments (for example /name).
+  if prompt:match('^/[^%s]+') then return prompt end
   return instruction .. suffix .. '\n\n' .. prompt
 end
 
@@ -40,6 +42,7 @@ function M.run(opts, callbacks)
   local job, closing, finished, aborting, result_error
   local pending, stderr, requests, permissions = '', '', {}, {}
   local next_id, prompting = 0, false
+  local discovery_cleanup, early_commands
 
   local function send(message)
     if not closing and not finished then
@@ -139,6 +142,42 @@ function M.run(opts, callbacks)
       end
       return list()
     end
+    if opts.discover then
+      -- Only close/delete the brand-new discovery session, never an existing idea.
+      local function delete()
+        if session_caps.delete then
+          request('session/delete', { sessionId = session }, function() finish() end, 5000)
+        else
+          finish()
+        end
+      end
+      discovery_cleanup = function()
+        if session_caps.close then
+          request('session/close', { sessionId = session }, delete, 5000)
+        else
+          -- Without close, exit the process rather than deleting a live session.
+          finish()
+        end
+      end
+      request('session/new', { cwd = opts.cwd, mcpServers = {} }, function(created)
+        session = created.sessionId
+        assert(type(session) == 'string' and session ~= '', 'ACP did not return a session ID')
+        if early_commands and early_commands.sessionId == session then
+          callbacks.commands(early_commands.commands)
+          local cleanup = discovery_cleanup
+          discovery_cleanup = nil
+          cleanup()
+          return
+        end
+        vim.defer_fn(function()
+          if closing or finished or not discovery_cleanup then return end
+          local cleanup = discovery_cleanup
+          discovery_cleanup = nil
+          cleanup()
+        end, 5000)
+      end, 60000)
+      return
+    end
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
 
     local function persist()
@@ -170,12 +209,21 @@ function M.run(opts, callbacks)
     end
     if message.method == 'session/update' then
       local params = message.params or {}
-      if params.sessionId ~= session then return end
       local update = params.update or {}
       if update.sessionUpdate == 'available_commands_update' then
-        if callbacks.commands then callbacks.commands(update.availableCommands or {}) end
+        if opts.discover and not session then
+          early_commands = { sessionId = params.sessionId, commands = update.availableCommands or {} }
+        elseif params.sessionId == session then
+          if callbacks.commands then callbacks.commands(update.availableCommands or {}) end
+          if opts.discover and discovery_cleanup then
+            local cleanup = discovery_cleanup
+            discovery_cleanup = nil
+            cleanup()
+          end
+        end
         return
       end
+      if params.sessionId ~= session then return end
       if not prompting then return end
       if update.sessionUpdate == 'agent_message_chunk' then
         local content = update.content or {}
@@ -195,7 +243,7 @@ function M.run(opts, callbacks)
     elseif message.method == 'session/request_permission' and message.id ~= nil then
       local params = message.params or {}
       permissions[message.id] = true
-      if aborting or params.sessionId ~= session then
+      if opts.discover or opts.list or not prompting or aborting or params.sessionId ~= session then
         answer_permission(message.id)
         return
       end

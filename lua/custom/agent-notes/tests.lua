@@ -165,34 +165,66 @@ equal('/skill:implement args\n\nInstructions\n\nFollow up on this earlier exchan
   acp.prompt_text('/skill:implement args', 'Instructions', 'Earlier'))
 equal('/skill:impl', completion.prefix('@ai: /skill:impl'))
 equal('/skill:', completion.prefix('- @ai: /skill:'))
+equal('/', completion.prefix('@ai: /'))
+equal('/compact', completion.prefix('@ai: /compact'))
+equal('/name New title', acp.prompt_text('/name New title', 'Instructions'))
 equal(nil, completion.prefix('Some other /skill:'))
 equal(nil, completion.prefix('@ai: /skill:implement args'))
 local imported = vim.tbl_extend('force', meta, { imported = true })
 local _, imported_resume = doc.prompts(doc.sections({ '## Imported', doc.meta_line(imported), '@ai: Continue' })[1])
 equal(true, imported_resume)
 equal('[[yesterday#Idea]]', doc.link(vim.fs.joinpath(directory, 'today.md'), vim.fs.joinpath(directory, 'yesterday.md'), 'Idea'))
--- Skills are scoped to the selected project, including through links.
+-- Commands are scoped by adapter and project. No actual ACP processes in tests.
 local skill_buf = api.nvim_create_buf(false, true)
-local line = '@ai: /skill:'
-local cmd = vim.g.agent_notes_acp_command or { 'pi-acp' }
-completion.cache(meta.cwd, cmd, {
+local line = '@ai: /'
+local cmd = { 'test-acp' }
+local previous_command = vim.g.agent_notes_acp_command
+vim.g.agent_notes_acp_command = cmd
+local project = vim.fn.tempname()
+local project_meta = vim.tbl_extend('force', meta, { cwd = project })
+local real_run = acp.run
+local requests = 0
+local discovered
+acp.run = function(opts, callbacks)
+  requests = requests + 1
+  equal(true, opts.discover)
+  equal(project, opts.cwd)
+  discovered = callbacks
+end
+api.nvim_buf_set_lines(skill_buf, 0, -1, false, { '## Idea', doc.meta_line(project_meta), line })
+local results, second
+local ctx = { bufnr = skill_buf, cursor = { 3, #line }, line = line }
+completion.new():get_completions(ctx, function(result) results = result.items end)
+completion.new():get_completions(ctx, function(result) second = result.items end)
+equal(1, requests)
+discovered.commands({
   { name = 'skill:implement', description = 'Implement a task' },
   { name = 'compact', description = 'Compact the session' },
 })
-api.nvim_buf_set_lines(skill_buf, 0, -1, false, { '## Idea', doc.meta_line(meta), line })
-local results
-completion.new():get_completions({ bufnr = skill_buf, cursor = { 3, #line }, line = line }, function(result)
-  results = result.items
-end)
-equal(1, #results)
+discovered.done()
+equal(2, #results)
+equal(results, second)
 equal('/skill:implement', results[1].label)
+equal('/compact', results[2].label)
 equal('/skill:implement ', results[1].textEdit.newText)
 equal(5, results[1].textEdit.range.start.character)
-local other = vim.tbl_extend('force', meta, { cwd = vim.fs.joinpath(meta.cwd, 'other-project') })
+-- Reload module to prove disk cache survives a fresh memory cache.
+package.loaded['custom.agent-notes.completion'] = nil
+local reloaded = require 'custom.agent-notes.completion'
+reloaded.new():get_completions(ctx, function(result) results = result.items end)
+equal(2, #results)
+equal(1, requests)
+local other = vim.tbl_extend('force', project_meta, { cwd = project .. '-other' })
 api.nvim_buf_set_lines(skill_buf, 1, 2, false, { doc.meta_line(other) })
-completion.new():get_completions({ bufnr = skill_buf, cursor = { 3, #line }, line = line }, function(result)
-  results = result.items
-end)
+acp.run = function(opts, callbacks)
+  equal(other.cwd, opts.cwd)
+  callbacks.done('No advertised commands')
+end
+reloaded.new():get_completions(ctx, function(result) results = result.items end)
 equal(0, #results)
+acp.run = real_run
+vim.g.agent_notes_acp_command = previous_command
+local cache_id = vim.fn.sha256(vim.fs.normalize(project) .. '\n' .. vim.json.encode(cmd))
+vim.fn.delete(vim.fs.joinpath(vim.fn.stdpath 'cache', 'agent-notes', 'commands', cache_id .. '.json'))
 api.nvim_buf_delete(skill_buf, { force = true })
 print('Agent Notes document smoke tests passed')
