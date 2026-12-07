@@ -30,6 +30,6 @@ Links resolve relative to the current note and can chain across days. Replies st
 
 Use `:AgentNoteContinue` to select an earlier idea and insert the link automatically. Use `:AgentNoteImport [session-id]` in a new H2 to attach a native Pi session without copying history.
 
-Invoke skills with `@ai: /skill:name`. Blink completion uses skill commands advertised during turns in the selected working directory; no background agent is started.
+Invoke skills with `@ai: /skill:name`. Blink completion uses skill commands advertised during turns in the selected working directory. It is cached in memory for the current Neovim instance; no background agent is started. Close the original terminal session before continuing an imported session.
 
 Save the note normally. Agent sessions are stored separately from Markdown; syncing the note does not sync its session.

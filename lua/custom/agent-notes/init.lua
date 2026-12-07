@@ -563,7 +563,9 @@ function M.continue_idea()
           source = candidate
         end
       end
-      local _, root = doc.resolve(target, assert(source, 'Idea no longer exists'))
+      assert(source and (item.id and source.meta and source.meta.id == item.id
+        or not item.id and doc.reference(source) == item.ref), 'Idea no longer exists or changed')
+      doc.resolve(target, source)
       local titles = {}
       for _, section in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
         titles[section.title] = true

@@ -5,6 +5,7 @@ local function session_dir()
 end
 
 function M.attach(session)
+  assert(type(session) == 'string' and session ~= '' and not session:find('[\r\n%z]'), 'Invalid ACP session ID')
   local dir = session_dir()
   vim.fn.mkdir(dir, 'p', 448)
   for name, kind in vim.fs.dir(dir) do
@@ -34,7 +35,7 @@ function M.run(opts, callbacks)
   local path = opts.id and vim.fs.joinpath(session_dir(), opts.id .. '.session')
   if path then vim.fn.mkdir(session_dir(), 'p', 448) end
   local session = path and vim.fn.filereadable(path) == 1 and vim.fn.readfile(path)[1] or nil
-  assert(not opts.resume or session, 'ACP history is missing for this heading')
+  assert(not opts.resume or type(session) == 'string' and session ~= '', 'ACP history is missing for this heading')
 
   local job, closing, finished, aborting, result_error
   local pending, stderr, requests, permissions = '', '', {}, {}
@@ -154,7 +155,7 @@ function M.run(opts, callbacks)
         request('session/load', params, persist, 60000)
       end
     end
-    if session then
+    if session and session ~= '' then
       return load()
     end
     request('session/new', params, function(created)

@@ -9,7 +9,7 @@ end
 function M.cache(cwd, command, commands)
   local skills = {}
   for _, item in ipairs(commands) do
-    if type(item.name) == 'string' and item.name:match('^skill:') then
+    if type(item) == 'table' and type(item.name) == 'string' and item.name:match('^skill:.+') then
       table.insert(skills, { name = item.name, description = item.description })
     end
   end
@@ -61,7 +61,7 @@ function M:get_completions(ctx, callback)
         label = label,
         filterText = label,
         kind = vim.lsp.protocol.CompletionItemKind.Function,
-        documentation = skill.description,
+        documentation = type(skill.description) == 'string' and skill.description or nil,
         textEdit = {
           newText = label .. ' ',
           range = {
