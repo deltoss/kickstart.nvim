@@ -26,6 +26,6 @@ To continue an earlier daily note, put its heading link on the first nonblank li
 @ai: Continue from yesterday.
 ```
 
-Links can chain across days. Replies stay in the current note; note-editing tools target the original idea. Keep referenced headings stable.
+Links resolve relative to the current note and can chain across days. Replies stay in the current note; note-editing tools target the original idea. Keep referenced headings stable. Use `:wall` to save both notes after an edit.
 
 Save the note normally. Agent sessions are stored separately from Markdown; syncing the note does not sync its session.

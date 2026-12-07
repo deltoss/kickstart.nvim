@@ -125,8 +125,23 @@ linked = assert(doc.at(today, 0))
 equal('2026-12-06-Sunday#Continued', doc.reference(linked))
 equal(linked_log.key, doc.entry_at(linked, linked_log.tail, today).key)
 equal('Canonical text', api.nvim_buf_get_lines(original, 3, 4, false)[1])
+local snapshot = doc.read(root_sec)
+local before_today = api.nvim_buf_get_lines(today, 0, -1, false)
+doc.edit(root_buf, root_sec, 'edit_section', { revision = snapshot.revision, old_text = 'Canonical text', new_text = 'Updated canonical text' })
+equal(before_today, api.nvim_buf_get_lines(today, 0, -1, false))
+equal('Updated canonical text', api.nvim_buf_get_lines(original, 3, 4, false)[1])
+equal('Keep me', api.nvim_buf_get_lines(original, -2, -1, false)[1])
 equal(nil, linked.meta)
 equal(0, #doc.prompts(linked))
+
+-- Resolve a closed note from disk, without opening its window.
+local original_path = api.nvim_buf_get_name(original)
+vim.fn.writefile(api.nvim_buf_get_lines(original, 0, -1, false), original_path)
+api.nvim_buf_delete(original, { force = true })
+root_buf, root_sec = doc.resolve(today, linked)
+original = root_buf
+buffers[1] = original
+equal(id, root_sec.meta.id)
 
 -- Reject missing notes, missing headings, ambiguous headings and cycles.
 local broken = note('broken', { '## Broken', '[[missing#Idea]]' })

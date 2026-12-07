@@ -40,8 +40,8 @@ end
 -- Active and queued turns use extmarks to track their source section.
 local function in_section(work, buf, sec)
   if not work or work.buf ~= buf or not work.mark then return false end
-  local pos = api.nvim_buf_get_extmark_by_id(buf, marks, work.mark, {})
-  return #pos > 0 and pos[1] >= sec.head and pos[1] < sec.last
+  local pos = api.nvim_buf_get_extmark_by_id(buf, marks, work.mark, { details = true })
+  return #pos > 0 and not pos[3].invalid and pos[1] >= sec.head and pos[1] < sec.last
 end
 
 local function work_in_section(items, buf, sec)
@@ -116,11 +116,12 @@ function M.note_tool(token, name, args)
 end
 
 local start
-local function dispatch(buf, sec)
+local function dispatch(buf, sec, expected_id)
   local prompts, resume = doc.prompts(sec)
   if not prompts[1] then return end
   local root_buf, root = doc.resolve(buf, sec)
   local id = root.meta.id
+  assert(not expected_id or id == expected_id, 'Queued idea session changed')
   if active[id] or queued[id] then
     local work = active[id] or queued[id]
     if in_section(work, buf, sec) then
@@ -154,9 +155,7 @@ local function drain_queue()
       guarded(function()
         local sec = doc.at(buf, pos[1])
         assert(sec and sec.head == pos[1] and doc.reference(sec) == work.ref, 'Queued idea changed')
-        local _, root = doc.resolve(buf, sec)
-        assert(root.meta.id == id, 'Queued idea session changed')
-        dispatch(buf, sec)
+        dispatch(buf, sec, id)
       end)()
       refresh_later(buf)
     end
@@ -463,8 +462,18 @@ function M.history(pending_only)
       if not item then return end
       local target = vim.fn.bufadd(item.path)
       vim.fn.bufload(target)
-      local sec = item.id and doc.find(target, item.id) or doc.at(target, item.row)
-      assert(sec and sec.title == item.title and (item.id or doc.reference(sec) == item.ref), 'Idea moved or no longer exists')
+      local sec
+      if item.id then
+        sec = doc.find(target, item.id)
+      else
+        for _, candidate in ipairs(doc.sections(api.nvim_buf_get_lines(target, 0, -1, false))) do
+          if candidate.title == item.title and doc.reference(candidate) == item.ref then
+            assert(not sec, 'Ambiguous linked idea')
+            sec = candidate
+          end
+        end
+      end
+      assert(sec, 'Idea moved or no longer exists')
       api.nvim_set_current_buf(target)
       api.nvim_win_set_cursor(0, { sec.head + 1, 0 })
       pcall(vim.cmd, 'normal! zv')

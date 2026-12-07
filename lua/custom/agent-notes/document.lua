@@ -95,7 +95,7 @@ function M.reference(sec)
   for i = sec.head + 2, sec.last do
     local line = vim.trim(sec.lines[i])
     if line ~= '' then
-      local target = line:match('^%[%[(.-)%]%]$')
+      local target = line:match('^%[%[([^%[%]]+)%]%]$')
       target = target and target:match('^[^|]+')
       return target and target:find('#', 1, true) and target or nil
     end

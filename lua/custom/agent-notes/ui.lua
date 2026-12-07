@@ -266,10 +266,9 @@ function M.history(buf, pending_only, callback)
       if ok then
         for _, sec in ipairs(doc.sections(lines)) do
           local ref = doc.reference(sec)
-          if (sec.meta or ref) and (not pending_only or doc.is_pending(sec)) then
+          if (sec.meta or ref and (sec.log or #doc.prompts(sec) > 0)) and (not pending_only or doc.is_pending(sec)) then
             table.insert(items, { path = path, id = sec.meta and sec.meta.id, row = sec.head, title = sec.title,
               cwd = sec.meta and sec.meta.cwd, ref = ref, status = doc.is_pending(sec) and 'Pending' or doc.status(sec) })
-
           end
         end
       end
