@@ -7,6 +7,7 @@ local decorations = api.nvim_create_namespace 'agent-notes-display'
 local active, queued, refreshing = {}, {}, {}
 local acp = require 'custom.agent-notes.acp'
 local completion = require 'custom.agent-notes.completion'
+local turn = require 'custom.agent-notes.turn'
 
 local function warn(message)
   vim.notify('Agent notes: ' .. tostring(message), vim.log.levels.WARN)
@@ -175,222 +176,52 @@ end
 start = function(buf, sec, item, root_buf, root, resume)
   local meta = root.meta
   local id = meta.id
-  local ref = doc.reference(sec)
-  assert(vim.bo[buf].modifiable and vim.bo[root_buf].modifiable, 'Idea notes must be editable')
-  assert(vim.fn.isdirectory(meta.cwd) == 1, 'Working directory does not exist: ' .. meta.cwd)
   local command = agent_command()
-  assert(type(command) == 'table' and type(command[1]) == 'string' and vim.fn.executable(command[1]) == 1,
-    'Install the ACP adapter: npm install -g pi-acp')
-  local address = vim.v.servername
-  if address == '' or address:match(':%d+$') then
-    address = vim.fn.serverstart()
-  end
-  local bridge = api.nvim_get_runtime_file('lua/custom/agent-notes/mcp.lua', false)[1]
-  assert(bridge and address ~= '', 'Could not initialize the note bridge')
-
-  local log = doc.begin_turn(buf, sec, item)
-  local entry = api.nvim_buf_set_extmark(buf, marks, log.entry, 0, {
-    end_row = log.entry, end_col = #(log.stamp .. 'Running'), invalidate = true, undo_restore = false,
-  })
-  local header = api.nvim_buf_set_extmark(buf, marks, log.header, 0, {
-    end_row = log.header, end_col = #'> **AI**', invalidate = true, undo_restore = false,
-  })
-  local anchor = api.nvim_buf_set_extmark(buf, marks, log.tail, 2, { right_gravity = true, undo_restore = false })
-  local state = {
-    buf = buf, root_buf = root_buf, mark = entry, status = 'Running', changes = {}, answers = {}, tool_diffs = {}, run_key = log.key,
-  }
-  active[id] = state
-  local expected_tail = '> '
-  local pending, response = {}, {}
-  local scheduled, closed, stream_error
-
-  local function position()
-    if not api.nvim_buf_is_loaded(buf) or not vim.bo[buf].modifiable then return end
-    local pos = api.nvim_buf_get_extmark_by_id(buf, marks, anchor, {})
-    local head = api.nvim_buf_get_extmark_by_id(buf, marks, header, { details = true })
-    local run = api.nvim_buf_get_extmark_by_id(buf, marks, entry, { details = true })
-    local section = #run > 0 and doc.at(buf, run[1])
-    if not section or not section.log or doc.reference(section) ~= ref
-      or (not ref and (not section.meta or section.meta.id ~= id))
-      or #pos == 0 or #head == 0 or #run == 0 or head[3].invalid or run[3].invalid
-      or run[1] <= section.log or run[1] >= head[1] or pos[1] <= head[1] or pos[1] >= section.last
-      or line_at(buf, run[1]) ~= log.stamp .. 'Running' or line_at(buf, head[1]) ~= '> **AI**'
-      or line_at(buf, pos[1]) ~= expected_tail or pos[2] ~= #expected_tail then
-      return
-    end
-    return pos, section, run[1]
-  end
-
-  local function status(label)
-    label = tostring(label):gsub('[\r\n]+', ' '):sub(1, 160)
-    if state.status ~= label then
-      state.status = label
-      refresh_later(buf)
-      if root_buf ~= buf then refresh_later(root_buf) end
-    end
-  end
-
-  local function record_diff(label, before, after)
-    local diff = ui.diff(label, before, after)
-    if diff ~= '' then table.insert(state.changes, diff) end
-  end
-
-  state.token = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime()))
-  state.note_tool = function(name, args)
-    assert(position(), 'The active section changed or was closed')
-    local section = assert(doc.find(root_buf, id), 'The original idea changed or was closed')
-    if name == 'read_section' then
-      return doc.read(section)
-    elseif name == 'ask_user' then
-      assert(type(args.question) == 'string' and #args.question <= 4000
-        and vim.trim(args.question) ~= '', 'Invalid question')
-      local options = args.options or {}
-      assert(type(options) == 'table' and #options <= 12, 'Invalid question options')
-      for _, option in ipairs(options) do
-        assert(type(option) == 'string', 'Options must be strings')
-      end
-      status 'Awaiting answer'
-      local question_id
-      question_id = ui.ask(id, args.question, options, function(answer)
-        state.answers[question_id] = answer
-        status 'Running'
-      end, true)
-      state.answers[question_id] = false
-      return { question_id = question_id }
-    elseif name == 'poll_question' then
-      local answer = state.answers[args.question_id]
-      assert(answer ~= nil, 'Unknown question')
-      if answer == false then return { pending = true } end
-      state.answers[args.question_id] = nil
-      return { answer = answer }
-    end
-
-    assert(not ref or name ~= 'rename_section', 'Rename the original heading manually and update its links')
-    local label, before, after = doc.edit(root_buf, section, name, args)
-    record_diff(label, before, after)
-    refresh_later(root_buf)
-    return { ok = true }
-  end
-
-  local function flush()
-    if #pending == 0 then return end
-    local pos = position()
-    assert(pos, 'Response location changed; stopped agent to protect the note')
-    local delta = table.concat(pending):gsub('\r\n', '\n')
-    pending = {}
-    local lines = vim.split(delta, '\n', { plain = true })
-    for i = 2, #lines do lines[i] = '> ' .. lines[i] end
-    api.nvim_buf_set_text(buf, pos[1], pos[2], pos[1], pos[2], lines)
-    expected_tail = #lines == 1 and expected_tail .. lines[1] or lines[#lines]
-  end
-
-  local function done(err)
-    local ok, flush_err = pcall(flush)
-    err = stream_error or (not ok and tostring(flush_err)) or err
-    closed = true
-    state.token = nil
-    ui.clear_questions(id)
-    active[id] = nil
-    local result = table.concat(response)
-    local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
-    local latest
-    if api.nvim_buf_is_loaded(buf) then
-      local _, source, run_row = position()
-      if run_row then
-        api.nvim_buf_set_lines(buf, run_row, run_row + 1, false, { log.stamp .. final_status })
-        if err then
-          local tail = api.nvim_buf_get_extmark_by_id(buf, marks, anchor, {})[1]
-          if tail then
-            api.nvim_buf_set_lines(buf, tail + 1, tail + 1, false, { '> Stopped: ' .. tostring(err):gsub('[\r\n]+', ' ') })
-          end
-        end
-        latest = doc.at(buf, source.head)
-      end
-      for _, mark in ipairs { entry, header, anchor } do api.nvim_buf_del_extmark(buf, marks, mark) end
-      refresh_later(buf)
-    end
-    if root_buf ~= buf then refresh_later(root_buf) end
-    for _, diff in pairs(state.tool_diffs) do table.insert(state.changes, diff) end
-    local saved, save_err = pcall(ui.save_diff, id, log.key, state.changes)
-    if not saved then warn(save_err) end
-    if err then
-      warn(err)
-    else
-      local title = latest and latest.title or sec.title
-      vim.notify('Agent notes: ' .. title .. ' ' .. final_status:lower())
-      continue_queue(buf, latest, id)
-    end
-  end
-
-  local callbacks = {
-    commands = function(commands) completion.cache(meta.cwd, command, commands) end,
-    text = function(delta)
-      if stream_error or type(delta) ~= 'string' or delta == '' then return end
-      table.insert(pending, delta)
-      table.insert(response, delta)
-      status 'Writing'
-      if not scheduled then
-        scheduled = true
-        vim.defer_fn(function()
-          scheduled = false
-          if closed then return end
-          local ok, err = pcall(flush)
-          if not ok then
-            stream_error, pending = tostring(err), {}
-            if state.abort then state.abort() end
-          end
-        end, 80)
-      end
-    end,
-    status = status,
-    permission = function(params, answer)
-      status 'Awaiting permission'
-      ui.ask(id, (params.toolCall or {}).title or 'Agent permission', params.options, function(choice)
-        answer(choice)
-        status 'Running'
-      end, false)
-    end,
-    diff = function(key, path, before, after)
-      if type(after) == 'string' then
-        state.tool_diffs[key] = ui.diff(type(path) == 'string' and path or 'project file',
-          type(before) == 'string' and before or '', after)
-      end
-    end,
-    done = done,
-  }
-  local opts = {
-    id = id, cwd = meta.cwd, prompt = item.text, context = item.context, resume = resume, command = command,
-    mcp_servers = {
-      { name = 'agent-notes', command = vim.v.progpath, args = { '-l', bridge, address, state.token }, env = {} },
-    },
-  }
-  local ok, abort = pcall(acp.run, opts, callbacks)
-  if ok then
-    state.abort = function()
-      state.token = nil
-      ui.clear_questions(id)
-      abort()
-    end
+  local function refresh_idea()
     refresh_later(buf)
     if root_buf ~= buf then refresh_later(root_buf) end
-  else
-    done(tostring(abort))
+  end
+  local state = turn.new {
+    buf = buf, section = sec, item = item, root_buf = root_buf, root = root,
+    resume = resume, command = command, namespace = marks,
+    on_change = refresh_idea,
+    on_warning = warn,
+    on_commands = function(commands) completion.cache(meta.cwd, command, commands) end,
+    on_done = function(err, latest, status)
+      active[id] = nil
+      refresh_idea()
+      if err then return warn(err) end
+      vim.notify('Agent notes: ' .. (latest and latest.title or sec.title) .. ' ' .. status:lower())
+      continue_queue(buf, latest, id)
+    end,
+  }
+  active[id] = state
+  state.run()
+end
+
+-- Track a fresh heading across an asynchronous picker. Consume the mark once.
+local function track_unbound_heading(buf, sec)
+  local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
+    end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
+  })
+  return function(selected)
+    if not api.nvim_buf_is_loaded(buf) then return end
+    local pos = api.nvim_buf_get_extmark_by_id(buf, marks, mark, { details = true })
+    api.nvim_buf_del_extmark(buf, marks, mark)
+    if not selected then return end
+    assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing')
+    local section = doc.at(buf, pos[1])
+    assert(section and section.head == pos[1] and not section.meta and not section.meta_error
+      and not doc.reference(section), 'Heading changed')
+    return section
   end
 end
 
 local function bind_directory(buf, sec, callback)
-  local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
-    end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
-  })
+  local target = track_unbound_heading(buf, sec)
   ui.folder(buf, guarded(function(cwd)
-    if not api.nvim_buf_is_loaded(buf) then return end
-    local pos = api.nvim_buf_get_extmark_by_id(buf, marks, mark, { details = true })
-    api.nvim_buf_del_extmark(buf, marks, mark)
-    if not cwd then return end
-    assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing a folder')
-    local current_sec = doc.at(buf, pos[1])
-    assert(current_sec and current_sec.head == pos[1] and not current_sec.meta and not current_sec.meta_error
-      and not doc.reference(current_sec), 'Heading changed')
+    local current_sec = target(cwd)
+    if not current_sec then return end
     assert(not cwd:find('-->', 1, true) and not cwd:find('[\r\n]'), 'Invalid directory')
     local meta = { backend = 'acp', id = vim.fn.sha256(vim.fn.tempname() .. tostring(vim.uv.hrtime())), cwd = cwd }
     assert(vim.fn.executable(agent_command()[1]) == 1, 'Install the ACP adapter: npm install -g pi-acp')
@@ -445,16 +276,12 @@ function M.changes()
   local run = doc.entry_at(sec, row, buf)
   assert(run, 'No conversation entry here')
   local state = active[id]
-  local changes
+  local diff
   if state and state.run_key == run.key then
-    changes = vim.list_extend({}, state.changes)
-    for _, value in pairs(state.tool_diffs) do table.insert(changes, value) end
+    diff = table.concat(state.diffs(), '\n\n')
   else
-    local diff = ui.read_diff(id, run.key)
-    assert(diff ~= '', 'No changes recorded for this turn')
-    return ui.float('Agent changes', diff, 'diff')
+    diff = ui.read_diff(id, run.key)
   end
-  local diff = table.concat(changes, '\n\n')
   assert(diff ~= '', 'No changes recorded for this turn')
   ui.float('Agent changes', diff, 'diff')
 end
@@ -496,19 +323,12 @@ function M.import_session(session_id)
   assert(not sec.meta and not doc.reference(sec) and not sec.log, 'Use a new idea without a session')
   local command = agent_command()
   assert(vim.fn.executable(command[1]) == 1, 'Install the ACP adapter')
-  local mark = api.nvim_buf_set_extmark(buf, marks, sec.head, 0, {
-    end_row = sec.head, end_col = #line_at(buf, sec.head), invalidate = true, undo_restore = false,
-  })
+  local selected_heading = track_unbound_heading(buf, sec)
   local items
   local function attach(item)
-    if not api.nvim_buf_is_loaded(buf) then return end
-    local pos = api.nvim_buf_get_extmark_by_id(buf, marks, mark, { details = true })
-    api.nvim_buf_del_extmark(buf, marks, mark)
-    if not item then return end
-    assert(#pos > 0 and not pos[3].invalid and vim.bo[buf].modifiable, 'Heading changed while choosing a session')
-    local target = doc.at(buf, pos[1])
-    assert(target and target.head == pos[1] and not target.meta and not target.meta_error
-      and not doc.reference(target) and not target.log, 'Heading changed')
+    local target = selected_heading(item)
+    if not target then return end
+    assert(not target.log, 'Heading changed')
     assert(vim.fn.isdirectory(item.cwd) == 1 and not item.cwd:find('-->', 1, true)
       and not item.cwd:find('[\r\n]'), 'Session working directory is invalid')
     local id = acp.attach(item.sessionId)
@@ -578,15 +398,7 @@ function M.continue_idea()
         or not item.id and doc.reference(source) == item.ref), 'Idea no longer exists or changed')
       local _, root = doc.resolve(target, source)
       assert(acp.has_session(root.meta.id), 'Original idea has no saved ACP session yet')
-      local titles = {}
-      for _, section in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
-        titles[section.title] = true
-      end
-      local title, n = item.title, 1
-      while titles[title] do
-        n = n + 1
-        title = item.title .. ' ' .. n
-      end
+      local title = doc.unique_title(buf, item.title)
       local row = api.nvim_buf_line_count(buf)
       api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', link, '', '@ai: ', '' })
       api.nvim_set_current_buf(buf)
@@ -600,15 +412,7 @@ end
 function M.new_section()
   local buf = api.nvim_get_current_buf()
   assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable, 'Open an editable Markdown note')
-  local titles = {}
-  for _, sec in ipairs(doc.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
-    titles[sec.title] = true
-  end
-  local title, n = 'New idea', 1
-  while titles[title] do
-    n = n + 1
-    title = 'New idea ' .. n
-  end
+  local title = doc.unique_title(buf, 'New idea')
   local row = api.nvim_buf_line_count(buf)
   api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', '@ai: ', '' })
   api.nvim_win_set_cursor(0, { row + 4, 0 })

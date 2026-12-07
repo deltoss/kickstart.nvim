@@ -65,6 +65,19 @@ function M.sections(lines)
   return result
 end
 
+function M.unique_title(buf, title)
+  local titles = {}
+  for _, section in ipairs(M.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
+    titles[section.title] = true
+  end
+  local candidate, n = title, 1
+  while titles[candidate] do
+    n = n + 1
+    candidate = title .. ' ' .. n
+  end
+  return candidate
+end
+
 function M.at(buf, row)
   for _, sec in ipairs(M.sections(api.nvim_buf_get_lines(buf, 0, -1, false))) do
     if row >= sec.head and row < sec.last then

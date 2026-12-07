@@ -1,7 +1,7 @@
 -- Run from the config root: nvim --headless -u NONE -l lua/custom/agent-notes/tests.lua
 vim.opt.rtp:prepend(vim.fn.getcwd())
 local root = 'lua/custom/agent-notes/'
-for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua', 'completion.lua' } do
+for _, file in ipairs { 'init.lua', 'document.lua', 'ui.lua', 'acp.lua', 'mcp.lua', 'completion.lua', 'turn.lua' } do
   assert(loadfile(root .. file))
 end
 
@@ -47,6 +47,8 @@ equal({ 10, 12 }, { prompts[1].first, prompts[1].last })
 
 local buf = api.nvim_create_buf(false, true)
 api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+equal('First idea 2', doc.unique_title(buf, 'First idea'))
+equal('New idea', doc.unique_title(buf, 'New idea'))
 local sec = assert(doc.find(buf, id))
 local log = doc.begin_turn(buf, sec, prompts[1])
 equal('> **AI**', api.nvim_buf_get_lines(buf, log.header, log.header + 1, false)[1])

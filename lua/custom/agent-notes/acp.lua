@@ -114,75 +114,73 @@ function M.run(opts, callbacks)
     end)
   end
 
-  local function initialize(result)
-    assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
-    local capabilities = result.agentCapabilities or {}
-    local session_caps = capabilities.sessionCapabilities or {}
-    if opts.list then
-      assert(session_caps.list, 'This ACP agent does not support listing sessions')
-      local items, seen = {}, {}
-      local function list(cursor)
-        local params = cursor and { cursor = cursor } or vim.empty_dict()
-        request('session/list', params, function(result)
-          for _, item in ipairs(result.sessions or {}) do
-            if type(item.sessionId) == 'string' and type(item.cwd) == 'string' then
-              if not opts.session_id or item.sessionId == opts.session_id then
-                table.insert(items, item)
-              end
+  local function list_sessions(session_caps)
+    assert(session_caps.list, 'This ACP agent does not support listing sessions')
+    local items, seen = {}, {}
+    local function list(cursor)
+      local params = cursor and { cursor = cursor } or vim.empty_dict()
+      request('session/list', params, function(result)
+        for _, item in ipairs(result.sessions or {}) do
+          if type(item.sessionId) == 'string' and type(item.cwd) == 'string' then
+            if not opts.session_id or item.sessionId == opts.session_id then
+              table.insert(items, item)
             end
           end
-          local next_cursor = result.nextCursor
-          if #items > 0 and opts.session_id then
-            callbacks.sessions(items)
-            finish()
-          elseif type(next_cursor) == 'string' and next_cursor ~= '' then
-            assert(not seen[next_cursor], 'Repeated ACP session list cursor')
-            seen[next_cursor] = true
-            list(next_cursor)
-          else
-            callbacks.sessions(items)
-            finish()
-          end
-        end, 60000)
-      end
-      return list()
-    end
-    if opts.discover then
-      -- Only close/delete the brand-new discovery session, never an existing idea.
-      local function delete()
-        if session_caps.delete then
-          request('session/delete', { sessionId = session }, function() finish() end, 5000)
+        end
+        local next_cursor = result.nextCursor
+        if #items > 0 and opts.session_id then
+          callbacks.sessions(items)
+          finish()
+        elseif type(next_cursor) == 'string' and next_cursor ~= '' then
+          assert(not seen[next_cursor], 'Repeated ACP session list cursor')
+          seen[next_cursor] = true
+          list(next_cursor)
         else
+          callbacks.sessions(items)
           finish()
         end
-      end
-      discovery_cleanup = function()
-        if session_caps.close then
-          request('session/close', { sessionId = session }, delete, 5000)
-        else
-          -- Without close, exit the process rather than deleting a live session.
-          finish()
-        end
-      end
-      request('session/new', { cwd = opts.cwd, mcpServers = {} }, function(created)
-        session = created.sessionId
-        assert(type(session) == 'string' and session ~= '', 'ACP did not return a session ID')
-        if early_commands and early_commands.sessionId == session then
-          callbacks.commands(early_commands.commands)
-          local cleanup = discovery_cleanup
-          discovery_cleanup = nil
-          cleanup()
-          return
-        end
-        vim.defer_fn(function()
-          if closing or finished or not discovery_cleanup then return end
-          local cleanup = discovery_cleanup
-          discovery_cleanup = nil
-          cleanup()
-        end, 5000)
       end, 60000)
-      return
     end
+    list()
+  end
+
+  local function discover_commands(session_caps)
+    -- Only close/delete the brand-new discovery session, never an existing idea.
+    local function delete()
+      if session_caps.delete then
+        request('session/delete', { sessionId = session }, function() finish() end, 5000)
+      else
+        finish()
+      end
+    end
+    discovery_cleanup = function()
+      if session_caps.close then
+        request('session/close', { sessionId = session }, delete, 5000)
+      else
+        -- Without close, exit the process rather than deleting a live session.
+        finish()
+      end
+    end
+    request('session/new', { cwd = opts.cwd, mcpServers = {} }, function(created)
+      session = created.sessionId
+      assert(type(session) == 'string' and session ~= '', 'ACP did not return a session ID')
+      if early_commands and early_commands.sessionId == session then
+        callbacks.commands(early_commands.commands)
+        local cleanup = discovery_cleanup
+        discovery_cleanup = nil
+        cleanup()
+        return
+      end
+      vim.defer_fn(function()
+        if closing or finished or not discovery_cleanup then return end
+        local cleanup = discovery_cleanup
+        discovery_cleanup = nil
+        cleanup()
+      end, 5000)
+    end, 60000)
+  end
+
+  local function open_session(capabilities, session_caps)
     local params = { cwd = opts.cwd, mcpServers = opts.mcp_servers }
 
     local function persist()
@@ -206,6 +204,15 @@ function M.run(opts, callbacks)
       session = created.sessionId
       persist()
     end, 60000)
+  end
+
+  local function initialize(result)
+    assert(result.protocolVersion == 1, 'Agent does not support ACP v1')
+    local capabilities = result.agentCapabilities or {}
+    local session_caps = capabilities.sessionCapabilities or {}
+    if opts.list then return list_sessions(session_caps) end
+    if opts.discover then return discover_commands(session_caps) end
+    open_session(capabilities, session_caps)
   end
 
   local function handle(message)
