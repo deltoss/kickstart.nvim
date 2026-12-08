@@ -85,6 +85,7 @@ return {
       { '<leader>e',          group = '[E]rror' },
       { '<leader>S',          group = '[S]cratch/[S]wap',      mode = { 'n', 'v' } },
       { '<leader>a',          group = '[A]I (Code Companion)', mode = { 'n', 'v' } },
+      { '<localleader>a',     group = '[A]gent Notes' },
       { '<leader>y',          group = '[Y]ank',                mode = { 'n', 'v' } },
     },
   },

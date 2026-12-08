@@ -6,6 +6,7 @@ local sessions = require 'custom.agent-notes.sessions'
 local util = require 'custom.agent-notes.util'
 
 local guarded = util.guarded
+local idea_cursor = api.nvim_create_namespace 'agent-notes-idea-cursor'
 
 local function note_root(buf)
   local configured = vim.g.agent_notes_root
@@ -103,6 +104,7 @@ end
 
 function M.continue_idea()
   local buf = api.nvim_get_current_buf()
+  local cursor = api.nvim_win_get_cursor(0)[1] - 1
   local path = api.nvim_buf_get_name(buf)
   assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable and path ~= '', 'Open a saved Markdown note')
   collect_history(buf, false, function(items)
@@ -138,11 +140,9 @@ function M.continue_idea()
         or not item.id and doc.reference(source) == item.ref), 'Idea no longer exists or changed')
       local _, root = doc.resolve(target, source)
       assert(acp.has_session(root.meta.id), 'Original idea has no saved ACP session yet')
-      local title = doc.unique_title(buf, item.title)
-      local row = api.nvim_buf_line_count(buf)
-      api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', link, '', '@ai: ', '' })
+      local _, prompt = doc.insert_idea(buf, cursor, item.title, link)
       api.nvim_set_current_buf(buf)
-      api.nvim_win_set_cursor(0, { row + 6, 0 })
+      api.nvim_win_set_cursor(0, { prompt, 0 })
       pcall(vim.cmd, 'normal! zv')
       vim.cmd 'startinsert!'
     end))
@@ -152,18 +152,27 @@ end
 function M.new_section(on_change)
   local buf = api.nvim_get_current_buf()
   assert(vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable, 'Open an editable Markdown note')
-  local title = doc.unique_title(buf, 'New idea')
-  local row = api.nvim_buf_line_count(buf)
-  api.nvim_buf_set_lines(buf, row, row, false, { '', '## ' .. title, '', '@ai: ', '' })
-  api.nvim_win_set_cursor(0, { row + 4, 0 })
-  pcall(vim.cmd, 'normal! zv')
-  sessions.bind_directory(buf, assert(doc.at(buf, row + 1)), function(target, sec)
-    on_change(target)
-    if api.nvim_get_current_buf() ~= target then return end
-    api.nvim_win_set_cursor(0, { sec.head + 4, 0 })
+  local mark = api.nvim_buf_set_extmark(buf, idea_cursor, api.nvim_win_get_cursor(0)[1] - 1, 0, {})
+  vim.ui.input({ prompt = 'Idea name: ' }, guarded(function(input)
+    if not api.nvim_buf_is_loaded(buf) then return end
+    local pos = api.nvim_buf_get_extmark_by_id(buf, idea_cursor, mark, {})
+    api.nvim_buf_del_extmark(buf, idea_cursor, mark)
+    if input == nil then return end
+    assert(pos[1] and api.nvim_get_current_buf() == buf and vim.bo[buf].filetype == 'markdown' and vim.bo[buf].modifiable,
+      'Current note changed')
+    assert(not input:find('[\r\n%z]'), 'Idea name must be one line')
+    local title = vim.trim(input)
+    local sec, prompt = doc.insert_idea(buf, pos[1], title ~= '' and title or 'New idea')
+    api.nvim_win_set_cursor(0, { prompt, 0 })
     pcall(vim.cmd, 'normal! zv')
-    vim.cmd 'startinsert!'
-  end)
+    sessions.bind_directory(buf, sec, function(target, sec)
+      on_change(target)
+      if api.nvim_get_current_buf() ~= target then return end
+      api.nvim_win_set_cursor(0, { sec.head + 4, 0 })
+      pcall(vim.cmd, 'normal! zv')
+      vim.cmd 'startinsert!'
+    end)
+  end))
 end
 
 return M

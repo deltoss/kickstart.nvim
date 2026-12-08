@@ -35,7 +35,7 @@ function M.new(opts)
     end_row = log.entry, end_col = #(log.stamp .. 'Running'), invalidate = true, undo_restore = false,
   })
   local header = api.nvim_buf_set_extmark(buf, marks, log.header, 0, {
-    end_row = log.header, end_col = #'> **AI**', invalidate = true, undo_restore = false,
+    end_row = log.header, end_col = #doc.ai_heading, invalidate = true, undo_restore = false,
   })
   local anchor = api.nvim_buf_set_extmark(buf, marks, log.tail, 2, { right_gravity = true, undo_restore = false })
   local state = {
@@ -59,7 +59,7 @@ function M.new(opts)
 
     -- Reject moved/deleted log boundaries or user edits to the streaming tail.
     if run[1] <= section.log or run[1] >= head[1] or pos[1] <= head[1] or pos[1] >= section.last then return end
-    if line_at(buf, run[1]) ~= log.stamp .. 'Running' or line_at(buf, head[1]) ~= '> **AI**' then return end
+    if line_at(buf, run[1]) ~= log.stamp .. 'Running' or line_at(buf, head[1]) ~= doc.ai_heading then return end
     if line_at(buf, pos[1]) ~= expected_tail or pos[2] ~= #expected_tail then return end
     return pos, section, run[1]
   end

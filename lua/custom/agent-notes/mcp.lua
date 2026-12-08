@@ -17,7 +17,7 @@ local tools = {
   tool('edit_section', 'Replace an exact, unique substring in the editable section body. Read it first. Never use ordinary file tools to edit the live note.', {
     revision = str, old_text = str, new_text = str,
   }, { 'revision', 'old_text', 'new_text' }),
-  tool('rename_section', 'Rename the active H2 only when the user asks or it is a New idea placeholder. Read it first.', {
+  tool('rename_section', 'Rename the active idea heading only when the user asks or it is a New idea placeholder. Read it first.', {
     revision = str, title = str,
   }, { 'revision', 'title' }),
   tool('ask_user', 'Ask the user a clarifying question and wait for their answer in Neovim. Options are optional; free-text answers are supported.', {

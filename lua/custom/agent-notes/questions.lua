@@ -10,12 +10,54 @@ local function safe_to_open()
     and api.nvim_win_get_config(api.nvim_get_current_win()).relative == ''
 end
 
+local function close_preview(item)
+  local win = item.preview
+  item.preview = nil
+  if win and api.nvim_win_is_valid(win) then api.nvim_win_close(win, true) end
+end
+
+local function preview(item)
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].bufhidden = 'wipe'
+  api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(item.prompt, '\n', { plain = true }))
+  vim.bo[buf].modifiable = false
+
+  local width = math.max(1, math.min(88, vim.o.columns - 4))
+  local col = math.floor((vim.o.columns - width - 2) / 2)
+  local win = api.nvim_open_win(buf, false, {
+    relative = 'editor', row = 1, col = col, width = width, height = 1,
+    style = 'minimal', border = 'rounded', title = ' Agent question ', focusable = false,
+  })
+  item.preview = win
+  vim.wo[win].wrap = true
+  vim.wo[win].linebreak = true
+  local total = api.nvim_win_text_height(win, {}).all
+  local height = math.min(total, math.max(1, math.floor((vim.o.lines - vim.o.cmdheight) * 0.4)))
+  local keys = {}
+  if height < total then
+    local function scroll(key)
+      return { key, function()
+        if api.nvim_win_is_valid(win) then
+          api.nvim_win_call(win, function() vim.cmd.normal { vim.keycode(key), bang = true } end)
+        end
+      end, mode = { 'n', 'i' }, desc = 'Scroll agent question' }
+    end
+    keys.question_up = scroll('<PageUp>')
+    keys.question_down = scroll('<PageDown>')
+    api.nvim_win_set_config(win, { title = ' Agent question (PgUp/PgDn) ' })
+  end
+  api.nvim_win_set_height(win, height)
+  return { row = height + 3, col = col, width = width, keys = keys }
+end
+
 local function present(item)
   if showing or not questions[item.id] then
     return
   end
+  local answer = preview(item)
   showing = true
   local function close(value)
+    close_preview(item)
     showing = false
     if not questions[item.id] then
       return
@@ -30,7 +72,8 @@ local function present(item)
   end
 
   local function input()
-    vim.ui.input({ prompt = item.prompt .. ': ' }, close)
+    if not questions[item.id] then return close() end
+    vim.ui.input({ prompt = 'Answer: ', win = answer, expand = false }, close)
   end
   if #item.options == 0 then
     input()
@@ -41,7 +84,11 @@ local function present(item)
       table.insert(choices, other)
     end
     vim.ui.select(choices, {
-      prompt = item.prompt,
+      prompt = 'Answer',
+      snacks = {
+        layout = { layout = { row = answer.row, col = answer.col, width = answer.width, min_width = 1 } },
+        win = { input = { keys = answer.keys }, list = { keys = answer.keys } },
+      },
       format_item = function(choice)
         return type(choice) == 'table' and (choice.name or choice.label) or tostring(choice)
       end,
@@ -92,7 +139,7 @@ function M.answer()
   end
   vim.ui.select(items, {
     prompt = 'Pending agent questions',
-    format_item = function(item) return item.prompt end,
+    format_item = function(item) return vim.trim(item.prompt):match('^[^\r\n]*') end,
   }, function(item)
     if item then
       vim.schedule(function() present(item) end)
@@ -103,6 +150,7 @@ end
 function M.clear(owner)
   for id, item in pairs(questions) do
     if item.owner == owner then
+      close_preview(item)
       questions[id] = nil
     end
   end

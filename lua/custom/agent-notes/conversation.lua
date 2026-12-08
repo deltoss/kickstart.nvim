@@ -180,7 +180,7 @@ end
 
 function M.send()
   local buf, sec = doc.current()
-  assert(doc.prompts(sec)[1], 'Write an @ai: prompt first (_ar)')
+  assert(doc.prompts(sec)[1], 'Write an @ai prompt first (_ar)')
   if sec.meta or doc.reference(sec) then
     return dispatch(buf, sec)
   end
@@ -193,7 +193,7 @@ end
 function M.reply()
   local buf, sec, row = doc.current()
   local at, indent = doc.reply_row(sec, row)
-  api.nvim_buf_set_lines(buf, at, at, false, { '', indent .. '@ai: ', '' })
+  api.nvim_buf_set_lines(buf, at, at, false, { '', indent .. '@ai ', '' })
   api.nvim_win_set_cursor(0, { at + 2, 0 })
   pcall(vim.cmd, 'normal! zv')
   vim.cmd 'startinsert!'

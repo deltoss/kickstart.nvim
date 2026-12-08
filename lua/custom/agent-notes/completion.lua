@@ -82,8 +82,8 @@ local function working_directory(buf, row)
 end
 
 function M.prefix(line)
-  return line:match('^@ai[:;]%s*(/[^%s]*)$')
-    or line:match('^%s*[-*+]%s+@ai[:;]%s*(/[^%s]*)$')
+  local prompt = doc.prompt_text(line)
+  return prompt and prompt:match('^(/[^%s]*)$')
 end
 
 -- Blink source: only active on slash commands in note prompts.

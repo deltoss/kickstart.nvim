@@ -243,7 +243,13 @@ function M.run(opts, callbacks)
       if not prompting then return end
       if update.sessionUpdate == 'agent_message_chunk' then
         local content = update.content or {}
-        if content.type == 'text' then
+        if content.type ~= 'text' or type(content.text) ~= 'string' then return end
+        -- Tagged pi-acp notifications can arrive mid-reply.
+        local notice = vim.tbl_get(update, '_meta', 'piAcp', 'notify')
+        if type(notice) == 'table' then
+          local level = notice.level == 'warning' and 'WARN' or notice.level == 'error' and 'ERROR' or 'INFO'
+          vim.notify(content.text, vim.log.levels[level])
+        else
           callbacks.text(content.text)
         end
       elseif update.sessionUpdate == 'tool_call' or update.sessionUpdate == 'tool_call_update' then
@@ -284,11 +290,27 @@ function M.run(opts, callbacks)
     end
   end
 
+  -- pi-acp inherits this environment but ignores ACP MCP descriptors.
+  -- A small Pi extension registers the same server for this session.
+  local env = { AGENT_NOTES_MCP = opts.mcp_servers and vim.json.encode(opts.mcp_servers[1]) or '' }
+  if opts.command[1] == 'pi-acp' and vim.fn.has 'win32' == 1 and vim.env.PI_ACP_PI_COMMAND == nil then
+    -- pi-acp launches .cmd files through cmd.exe, which splits unquoted session paths.
+    -- Search absolute PATH entries only, not Neovim's current directory.
+    for dir in vim.gsplit(vim.env.PATH or '', ';', { plain = true, trimempty = true }) do
+      dir = dir:gsub('^"(.*)"$', '%1')
+      if dir:match '^%a:[/\\]' or dir:match '^[/\\][/\\]' then
+        local pi = vim.fs.joinpath(dir, 'pi.exe')
+        if vim.fn.executable(pi) == 1 then
+          env.PI_ACP_PI_COMMAND = pi
+          break
+        end
+      end
+    end
+  end
+
   job = vim.fn.jobstart(opts.command, {
     cwd = opts.cwd,
-    -- pi-acp inherits this environment but ignores ACP MCP descriptors.
-    -- A small Pi extension registers the same server for this session.
-    env = { AGENT_NOTES_MCP = opts.mcp_servers and vim.json.encode(opts.mcp_servers[1]) or '' },
+    env = env,
     on_stdout = function(_, data)
       pending = pending .. table.concat(data, '\n')
       while true do

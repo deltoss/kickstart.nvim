@@ -1,7 +1,8 @@
 local M = {}
 local api = vim.api
 M.prefix = '<!-- agent-note: '
-M.log_heading = '### AI log'
+M.log_heading = '#### AI log'
+M.ai_heading = '###### AI'
 
 local function fence_marker(line)
   return line:match('^%s*(```+)') or line:match('^%s*(~~~+)')
@@ -40,19 +41,29 @@ function M.meta_line(meta)
   return M.prefix .. vim.json.encode(meta) .. ' -->'
 end
 
+local function heading(line)
+  local hashes, rest = line:match('^%s*(#+)(.*)$')
+  if hashes and #hashes <= 6 and not line:match('^%s%s%s%s') and (rest == '' or rest:match '^%s') then
+    return #hashes, vim.trim((rest:gsub('%s+#+%s*$', '')))
+  end
+end
+
 function M.sections(lines)
-  local result, sec, fence = {}, nil, nil
+  local result, groups = {}, {}
+  local group, sec, fence
   for i, line in ipairs(lines) do
     local marker
     fence, marker = fence_step(line, fence)
     if not fence and not marker then
-      local hashes, title = line:match('^%s*(##?)%s+(.-)%s*$')
-      if hashes and not line:match('^%s%s%s%s') then
-        if sec then
-          sec.last = i - 1
-        end
+      local level, title = heading(line)
+      if level and (level <= 2 or level == 3 and group and group.ai) then
+        if sec then sec.last = i - 1 end
         sec = nil
-        if #hashes == 2 then
+        if level <= 2 then
+          if group then group.last = i - 1 end
+          group = { last = #lines, head = i - 1, ai = level == 2 and title == 'AI' }
+          table.insert(groups, group)
+        else
           local meta, err = parse_meta(lines[i + 1])
           sec = { head = i - 1, last = #lines, title = title, meta = meta, meta_error = err, lines = lines }
           table.insert(result, sec)
@@ -62,7 +73,7 @@ function M.sections(lines)
       end
     end
   end
-  return result
+  return result, groups, fence
 end
 
 function M.unique_title(buf, title)
@@ -76,6 +87,33 @@ function M.unique_title(buf, title)
     candidate = title .. ' ' .. n
   end
   return candidate
+end
+
+function M.insert_idea(buf, row, title, link)
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+  local _, groups, fence = M.sections(lines)
+  local last, has_ai = #lines, false
+  for _, group in ipairs(groups) do
+    if group.ai then
+      last, has_ai = group.last, true
+      break
+    end
+    if group.head > row and last == #lines then last = group.head end
+  end
+  assert(last < #lines or not fence, 'Close the code fence before adding an idea')
+
+  -- Insert at the next section boundary, not in the middle of the cursor's section.
+  local at = last
+  while at > 0 and vim.trim(lines[at]) == '' do at = at - 1 end
+  local added = at > 0 and { '' } or {}
+  if not has_ai then vim.list_extend(added, { '## AI', '' }) end
+  local head = at + #added
+  table.insert(added, '### ' .. M.unique_title(buf, title))
+  table.insert(added, '')
+  if link then vim.list_extend(added, { link, '' }) end
+  vim.list_extend(added, { '@ai ', '' })
+  api.nvim_buf_set_lines(buf, at, last, false, added)
+  return assert(M.at(buf, head)), at + #added - 1
 end
 
 function M.at(buf, row)
@@ -162,12 +200,25 @@ function M.link(from, target, title)
   return '[[' .. relative:gsub('%.md$', '') .. '#' .. title .. ']]'
 end
 
-local function prompt_text(line)
-  return line:match('^@ai[:;]%s*(.*)$') or line:match('^%s*[-*+]%s+@ai[:;]%s*(.*)$')
+function M.prompt_text(line)
+  local text = line:gsub('^%s*[-*+]%s+', '')
+  if text == '@ai' then return '' end
+  return text:match('^@ai%s+(.*)$') or text:match('^@ai[:;]%s*(.*)$')
 end
 
 local function log_entry(line)
-  return line:match('^#### .- | (.+)$')
+  local stamp, status = line:match('^(##### .- | )(.+)$')
+  return status, stamp
+end
+
+local function log_entries(sec)
+  local rows, fence = {}, nil
+  for i = sec.log + 2, sec.last do
+    local marker
+    fence, marker = fence_step(sec.lines[i], fence)
+    if not fence and not marker and log_entry(sec.lines[i]) then table.insert(rows, i) end
+  end
+  return rows
 end
 
 function M.prompts(sec)
@@ -187,13 +238,13 @@ function M.prompts(sec)
     local line = lines[i]
     local marker
     fence, marker = fence_step(line, fence)
-    local text = not fence and not marker and prompt_text(line)
+    local text = not fence and not marker and M.prompt_text(line)
     if text then
       local first, parts = i, { text }
       while i < sec.last do
         local following = lines[i + 1]
         if vim.trim(following) == '' or following:match('^%s*#+%s+') or following:match('^%s*>')
-          or prompt_text(following) or fence_marker(following) then
+          or M.prompt_text(following) or fence_marker(following) then
           break
         end
         i = i + 1
@@ -222,11 +273,11 @@ end
 
 function M.status(sec)
   if sec.log then
-    for i = sec.log + 2, sec.last do
-      local status = log_entry(sec.lines[i])
-      if status then
-        return status == 'Running' and 'Interrupted' or status
-      end
+    local rows = log_entries(sec)
+    local row = rows[#rows]
+    if row then
+      local status = log_entry(sec.lines[row])
+      return status == 'Running' and 'Interrupted' or status
     end
   end
   return sec.meta and 'Idle' or M.reference(sec) and 'Linked' or ''
@@ -265,7 +316,8 @@ function M.validate_body(sec, text)
     local marker
     fence, marker = fence_step(line, fence)
     if not fence and not marker then
-      assert(not line:match('^%s*##?%s+') and line ~= M.log_heading
+      local level = heading(line)
+      assert(not (level and level <= 3) and line ~= M.log_heading
         and not line:find(M.prefix, 1, true), 'Replacement cannot introduce section boundaries or metadata')
     end
   end
@@ -276,7 +328,7 @@ function M.validate_body(sec, text)
 
   -- Existing pending prompts may not be changed, removed, or introduced by tools.
   local first, last = M.body(sec)
-  local candidate = { '## Body' }
+  local candidate = { '## AI', '### Body' }
   vim.list_extend(candidate, lines)
   local parsed = M.sections(candidate)[1]
   local expected, actual = {}, {}
@@ -302,7 +354,7 @@ function M.edit(buf, sec, name, args)
     assert(type(title) == 'string' and vim.trim(title) ~= '' and #title <= 200
       and not title:find('[\r\n%z]'), 'Invalid heading')
     local before = sec.lines[sec.head + 1]
-    local after = '## ' .. vim.trim(title)
+    local after = '### ' .. vim.trim(title)
     api.nvim_buf_set_lines(buf, sec.head, sec.head + 1, false, { after })
     return 'note heading', before, after
   end
@@ -334,43 +386,55 @@ local function entry_key(buf, sec, stamp)
   return vim.fn.sha256(prefix .. stamp)
 end
 
--- Move the explicitly submitted prompt into a newest-first, foldable log.
--- Keep the prompt in the log even if the agent fails, so nothing is lost.
+local function end_before_blanks(sec)
+  local at = sec.last
+  while at > sec.head + 1 and vim.trim(sec.lines[at]) == '' do
+    at = at - 1
+  end
+  return at
+end
+
+-- Keep the submitted prompt in the log even if the agent fails.
 function M.begin_turn(buf, sec, item)
   api.nvim_buf_set_lines(buf, item.first, item.last, false, {})
   sec = assert(M.at(buf, sec.head), 'Agent section changed')
   if not sec.log then
-    api.nvim_buf_set_lines(buf, sec.last, sec.last, false, { '', M.log_heading, '' })
-    sec = assert(M.at(buf, sec.head))
+    api.nvim_buf_set_lines(buf, end_before_blanks(sec), sec.last, false, { '', M.log_heading })
   end
+  sec = assert(M.at(buf, sec.head))
   local timestamp = os.date('%Y-%m-%d %H:%M:%S')
-  local stamp = '#### ' .. timestamp .. ' | '
+  local prefix = '##### ' .. timestamp
+  local stamp = prefix .. ' | '
   local index = 1
   local existing = table.concat(sec.lines, '\n')
   while existing:find(stamp, 1, true) do
     index = index + 1
-    stamp = '#### ' .. timestamp .. ' (' .. index .. ') | '
+    stamp = prefix .. ' (' .. index .. ') | '
   end
-  local lines = { '', stamp .. 'Running', '> **You**' }
+  local at = end_before_blanks(sec)
+  local lines = { '', stamp .. 'Running', '###### You' }
   vim.list_extend(lines, quote(item.text))
-  vim.list_extend(lines, { '', '> **AI**', '> ', '' })
-  local at = sec.log + 1
-  api.nvim_buf_set_lines(buf, at, at, false, lines)
-  return { entry = at + 1, header = at + #lines - 3, tail = at + #lines - 2, stamp = stamp, key = entry_key(buf, sec, stamp) }
+  local header = at + #lines + 1
+  -- Keep a blank separator even when the user starts typing on the last line.
+  vim.list_extend(lines, { '', M.ai_heading, '> ', '', '' })
+  api.nvim_buf_set_lines(buf, at, sec.last, false, lines)
+  return { entry = at + 1, header = header, tail = header + 1, stamp = stamp, key = entry_key(buf, sec, stamp) }
 end
 
 function M.entry_at(sec, row, buf)
   if not sec.log then return end
-  local first, selected
-  for i = sec.log + 2, sec.last do
-    local stamp = sec.lines[i]:match('^(#### .- | ).+$')
-    if stamp then
-      local entry = { row = i - 1, key = entry_key(buf, sec, stamp) }
-      first = first or entry
-      if row >= entry.row then selected = entry end
+  local rows = log_entries(sec)
+  local latest = rows[#rows]
+  if not latest then return end
+  local selected = latest
+  for i = #rows, 1, -1 do
+    if row >= rows[i] - 1 then
+      selected = rows[i]
+      break
     end
   end
-  return selected or first
+  local _, stamp = log_entry(sec.lines[selected])
+  return { row = selected - 1, key = entry_key(buf, sec, stamp) }
 end
 
 -- Insert a reply after the current paragraph/list item or conversation entry.
@@ -379,7 +443,7 @@ function M.reply_row(sec, row)
   if row == sec.head or row == sec.head + 1 and sec.meta then
     local _, last = M.body(sec)
     for i = sec.head + 2, last do
-      if lines[i]:match('^###%s+') then
+      if vim.startswith(lines[i], '#### ') then
         return i - 1, ''
       end
     end
@@ -418,7 +482,7 @@ function M.reply_row(sec, row)
   local next_row = row + 1
   while next_row < limit do
     local line = lines[next_row + 1]
-    if vim.trim(line) == '' or line:match('^%s*#+%s+') or prompt_text(line) then
+    if vim.trim(line) == '' or line:match('^%s*#+%s+') or M.prompt_text(line) then
       break
     end
     local bullet = line:match('^(%s*)[-*+]%s+') or line:match('^(%s*)%d+[.)]%s+')
@@ -438,7 +502,7 @@ function M.current()
     'Open an editable Markdown note')
   local row = api.nvim_win_get_cursor(0)[1] - 1
   local sec = M.at(buf, row)
-  assert(sec and sec.title ~= 'Daily Note', 'Place the cursor under an idea H2')
+  assert(sec, 'Place the cursor under an idea in ## AI')
   assert(not sec.meta_error, sec.meta_error)
   return buf, sec, row
 end
