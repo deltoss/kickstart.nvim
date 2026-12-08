@@ -112,16 +112,16 @@ equal(log.key, doc.entry_at(sec, followup.entry - 1).key)
 equal('Second idea', doc.at(buf, sec.last).title)
 api.nvim_buf_delete(buf, { force = true })
 
--- H2 headings and H3 headings outside ## AI aren't ideas, even with old metadata.
-local retired = {
-  '## Old idea', doc.meta_line(meta), '@ai: Legacy',
-  '### Outside AI', '@ai: Not an idea',
-  '## AI ##', '', '### Supported', '@ai: Real idea',
+-- Only H3 headings inside ## AI are ideas.
+local mixed_note = {
+  '## Daily Update', '### Progress', 'Update text',
+  '## AI ##', '', '### Explore the API', '@ai What should I check?',
+  '## ToDo/Up-Next', '### Tomorrow', 'Task list',
 }
-local supported = doc.sections(retired)
-equal(1, #supported)
-equal('Supported', supported[1].title)
-equal(nil, supported[1].meta)
+local ideas = doc.sections(mixed_note)
+equal(1, #ideas)
+equal('Explore the API', ideas[1].title)
+equal(nil, ideas[1].meta)
 
 -- Reuse ## AI wherever it is, or insert it just after the cursor's section.
 local daily = api.nvim_create_buf(false, true)
