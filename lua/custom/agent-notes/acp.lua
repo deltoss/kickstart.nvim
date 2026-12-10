@@ -103,7 +103,7 @@ function M.run(opts, callbacks)
       'Use the agent-notes MCP tools to read and edit this section, not filesystem tools.',
       'Use edit_section for a targeted change, replace_section for a rewrite, and rename_section when asked or for a New idea heading.',
       'Edit when requested; otherwise answer normally. Preserve pending prompts and other sections.',
-      'Use ask_user for clarification. End with "Result: Pending: ..." only if further action is needed.',
+      'Use ask_user for clarification.',
     }, ' ')
     local blocks = { { type = 'text', text = M.prompt_text(opts.prompt, instruction, opts.context) } }
     request('session/prompt', { sessionId = session, prompt = blocks }, function(result)

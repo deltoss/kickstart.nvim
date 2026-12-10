@@ -369,7 +369,7 @@ local state = turn.new {
   end,
 }
 state.run()
-callbacks.text('Hello\nWorld')
+callbacks.text('Hello\nWorld\nResult: Pending: quoted example')
 callbacks.done()
 callbacks.done()
 equal(1, finish_count)
@@ -382,7 +382,7 @@ local entry = doc.entry_at(finished, finished.head)
 assert(vim.startswith(finished.lines[entry.row + 1], '##### '))
 equal('###### You', finished.lines[entry.row + 2])
 equal('###### AI', finished.lines[entry.row + 5])
-assert(table.concat(api.nvim_buf_get_lines(turn_buf, 0, -1, false), '\n'):find('> Hello\n> World', 1, true))
+assert(table.concat(api.nvim_buf_get_lines(turn_buf, 0, -1, false), '\n'):find('> Hello\n> World\n> Result: Pending: quoted example', 1, true))
 equal(0, #api.nvim_buf_get_extmarks(turn_buf, namespace, 0, -1, {}))
 equal('Keep me', api.nvim_buf_get_lines(turn_buf, -2, -1, false)[1])
 api.nvim_buf_delete(turn_buf, { force = true })

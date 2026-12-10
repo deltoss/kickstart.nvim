@@ -43,7 +43,7 @@ function M.new(opts)
   }
   local changes, answers, tool_diffs = {}, {}, {}
   local expected_tail = '> '
-  local pending, response = {}, {}
+  local pending = {}
   local scheduled, closed, stream_error
 
   local function position()
@@ -133,8 +133,7 @@ function M.new(opts)
     closed = true
     state.token = nil
     questions.clear(id)
-    local result = table.concat(response)
-    local final_status = err and 'Stopped' or (vim.trim(result):match('Result: Pending:[^\n]*$') and 'Pending' or 'Done')
+    local final_status = err and 'Stopped' or 'Done'
     local latest
     if api.nvim_buf_is_loaded(buf) then
       local written, write_err = pcall(function()
@@ -171,7 +170,6 @@ function M.new(opts)
     text = function(delta)
       if closed or stream_error or type(delta) ~= 'string' or delta == '' then return end
       table.insert(pending, delta)
-      table.insert(response, delta)
       status 'Writing'
       if not scheduled then
         scheduled = true
