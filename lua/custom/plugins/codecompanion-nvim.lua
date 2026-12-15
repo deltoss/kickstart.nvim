@@ -88,6 +88,8 @@ return {
                   'pi-acp',
                 },
               },
+              -- Use the Windows trust store so pi would work correctly
+              env = vim.fn.has 'win32' == 1 and { NODE_USE_SYSTEM_CA = '1' } or {},
               defaults = {
                 mcpServers = {},
                 timeout = 20000,
