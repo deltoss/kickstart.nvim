@@ -88,12 +88,18 @@ local function open_local_target(target, open_cmd)
   if current_file == '' then
     return false
   end
-  local path = vim.fs.normalize(vim.fs.dirname(current_file) .. '/' .. file)
+  local filename, line_number = file:match '^(.+)#L([1-9]%d*)$'
+  local path = vim.fs.normalize(vim.fs.dirname(current_file) .. '/' .. (filename or file))
   local stat = vim.uv.fs_stat(path)
   if not stat or stat.type ~= 'file' then
     return false
   end
   vim.cmd(open_cmd .. ' ' .. vim.fn.fnameescape(path))
+  if line_number then
+    local row = math.min(tonumber(line_number), vim.api.nvim_buf_line_count(0))
+    vim.api.nvim_win_set_cursor(0, { row, 0 })
+    vim.cmd 'normal! zv'
+  end
   return true
 end
 
